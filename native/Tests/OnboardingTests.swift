@@ -93,10 +93,13 @@ final class OnboardingTests: XCTestCase {
             switch m.engine {
             case .whisperKit: XCTAssertTrue(m.id.hasPrefix("openai_whisper-"))
             case .gigaAM: XCTAssertTrue(m.id.hasPrefix("gigaam-"))
+            case .tinyASR: XCTAssertEqual(m.id, "tinyasr-en-ru-uk")
             }
             XCTAssertGreaterThan(m.sizeMB, 0)
         }
         XCTAssertEqual(TranscriptionCatalog.all.filter { $0.engine == .gigaAM }.count, 1)
+        XCTAssertEqual(TranscriptionCatalog.all.filter { $0.engine == .tinyASR }.count, 1)
+        XCTAssertEqual(TranscriptionCatalog.spec(for: "tinyasr-en-ru-uk")?.sizeMB, 37)
         let sizes = TranscriptionCatalog.all.map(\.sizeMB)
         XCTAssertEqual(sizes, sizes.sorted(), "transcription models must be sorted by size ascending")
         for m in TranscriptionCatalog.all {
@@ -118,6 +121,8 @@ final class OnboardingTests: XCTestCase {
     func testModelPaths() {
         let whisper = ModelPaths.whisperModelDir("openai_whisper-small").path
         XCTAssertTrue(whisper.contains("models/argmaxinc/whisperkit-coreml/openai_whisper-small"))
+        let tinyASR = ModelPaths.tinyASRModelDir("tinyasr-en-ru-uk").path
+        XCTAssertTrue(tinyASR.hasSuffix("/models/tinyasr/tinyasr-en-ru-uk"))
         XCTAssertTrue(ModelPaths.appSupport().path.hasSuffix("/Ember"))
         let mlx = ModelPaths.mlxModelDir("mlx-community/Qwen3-4B-4bit").path
         XCTAssertTrue(mlx.contains("models/mlx-community/Qwen3-4B-4bit"))
@@ -129,7 +134,7 @@ final class OnboardingTests: XCTestCase {
             "onb.welcome.f1", "onb.welcome.f1sub", "onb.summary.title", "onb.whisper.title", "onb.step",
             "model.download", "model.downloading", "model.failed", "model.retry", "model.select",
             "model.ready", "model.selected", "common.continue", "common.back", "common.next", "common.done",
-            "meeting.model", "meeting.regenerate", "meeting.generate"
+            "meeting.model", "meeting.regenerate", "meeting.generate", "models.group.compact", "model.tinyasr.desc"
         ]
         for key in keys {
             XCTAssertNotNil(LocalizedStrings.en[key], "en missing \(key)")

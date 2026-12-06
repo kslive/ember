@@ -41,8 +41,8 @@ Ember 录制会议（麦克风 + 系统音频），在本机转写，并写出�
 - **实时转写**，随着说话逐字显示。
 - **说话人标签** —— `[我]` 代表你，`[对]` 代表对方；具体是哪些参会者，由 AI 从对话内容
   中自行判断。
-- **两种语音引擎** —— Whisper（Small / Medium / **Large V3 Turbo**，多语言）与
-  **GigaAM v3**，俄语准确率高 2–3 倍。
+- **语音识别引擎** —— Whisper（Small / Medium / **Large V3 Turbo**，多语言）与
+  **GigaAM v3**，俄语准确率高 2–3 倍。**TinyASR** 是快速的 37 MB 可选下载，支持英语、俄语和乌克兰语。
 
 ### 🧠 摘要
 - **以转写语言生成叙事式摘要** —— 读它即可代替亲临会议。
@@ -86,14 +86,14 @@ Ember 录制会议（麦克风 + 系统音频），在本机转写，并写出�
 
 需要 **Apple Silicon** 上的 **macOS 14.4+**。
 
-1. 从 [Releases](../../releases/latest) 页面下载 `Ember_1.6.0_aarch64.dmg`。
+1. 从 [Releases](../../releases/latest) 页面下载 `Ember_1.7.0_aarch64.dmg`。
 2. 将 **Ember.app** 拖入 **应用程序**。
 3. 应用为 ad-hoc 签名（未经过 Apple 公证），首次启动会被拦截。可右键 **Ember.app →
    打开 → 打开**，或在终端运行：
    ```bash
    xattr -dr com.apple.quarantine /Applications/Ember.app
    ```
-4. 首次启动时选择语言，然后下载 Whisper 模型和摘要模型。
+4. 首次启动时选择语言，然后下载语音识别模型和摘要模型。
 
 ## 从源码构建
 
@@ -106,7 +106,7 @@ tuist generate
 open Ember.xcworkspace          # 或：xcodebuild -scheme Ember -configuration Release build
 ```
 
-模型在首次运行时从 Hugging Face 下载。仅使用 ad-hoc 签名 —— 无需 Apple Developer 账号。
+模型按需从 Hugging Face 或 GitHub 下载。仅使用 ad-hoc 签名 —— 无需 Apple Developer 账号。
 
 ## 隐私
 
@@ -115,7 +115,7 @@ open Ember.xcworkspace          # 或：xcodebuild -scheme Ember -configuration 
   SQLite 数据库。
 - 摘要默认在本地生成。若添加 DeepSeek API 密钥（可选），转写文本会发送给 DeepSeek
   生成摘要；删除密钥即可回到完全本地。密钥以加密形式存储在你的 Mac 上。
-- 除此之外，唯一的联网是下载模型（Hugging Face）和检查更新（GitHub）。无遥测、无账号。
+- 除此之外，唯一的联网是下载模型和组件（Hugging Face 和 GitHub）以及检查更新（GitHub）。无遥测、无账号。
 
 ## 技术栈
 

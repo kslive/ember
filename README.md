@@ -43,8 +43,9 @@ cloud piece is DeepSeek summaries, and that stays off until you add a key.
 - **Real-time transcript** that types itself out as people speak.
 - **Speaker labels** — `[Me]` for you and `[S]` for the other side; the AI works out the
   distinct participants from the conversation itself.
-- **Two speech engines** — Whisper (Small / Medium / **Large V3 Turbo**, multilingual) and
-  **GigaAM v3**, 2–3× more accurate for Russian.
+- **Speech recognition** — Whisper (Small / Medium / **Large V3 Turbo**, multilingual) and
+  **GigaAM v3**, 2–3× more accurate for Russian. **TinyASR** is a fast, optional 37 MB download
+  for English, Russian and Ukrainian (Settings → Models).
 
 ### 🧠 Summaries
 - A **narrative summary in the transcript's language** — read it instead of attending.
@@ -92,14 +93,14 @@ the Obsidian button is back.
 
 Requires **macOS 14.4+** on **Apple Silicon**.
 
-1. Download `Ember_1.6.0_aarch64.dmg` from the [Releases](../../releases/latest) page.
+1. Download `Ember_1.7.0_aarch64.dmg` from the [Releases](../../releases/latest) page.
 2. Drag **Ember.app** into **Applications**.
 3. The app is ad-hoc signed (not notarized), so the first launch is blocked. Either
    right-click **Ember.app → Open → Open**, or run:
    ```bash
    xattr -dr com.apple.quarantine /Applications/Ember.app
    ```
-4. On first run, choose the languages, then download a Whisper model and a summary model.
+4. On first run, choose the languages, then download a speech model and a summary model.
 
 ## Build from source
 
@@ -112,7 +113,7 @@ tuist generate
 open Ember.xcworkspace          # or: xcodebuild -scheme Ember -configuration Release build
 ```
 
-Models are fetched from Hugging Face on first run. Signing is ad-hoc only — no Apple
+Models are downloaded as needed from Hugging Face or GitHub. Signing is ad-hoc only — no Apple
 Developer account is needed.
 
 ## Privacy
@@ -123,7 +124,7 @@ Developer account is needed.
 - Summaries are local by default. If you add a DeepSeek API key (optional), transcripts
   are sent to DeepSeek for summarization; delete the key to go fully local again. The key
   is stored encrypted on your Mac.
-- Beyond that, the only network access is downloading the models (Hugging Face) and
+- Beyond that, the only network access is downloading models and components (Hugging Face and GitHub) and
   checking for updates (GitHub). No telemetry, no accounts.
 
 ## Built with

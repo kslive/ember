@@ -96,7 +96,34 @@ final class TranscriptionLogicTests: XCTestCase {
         XCTAssertEqual(TranscriptionCatalog.engine(for: "gigaam-v3-rnnt"), .gigaAM)
         XCTAssertEqual(TranscriptionCatalog.engine(for: "openai_whisper-large-v3_turbo"), .whisperKit)
         XCTAssertEqual(TranscriptionCatalog.engine(for: "unknown-id"), .whisperKit)
+        XCTAssertEqual(TranscriptionCatalog.engine(for: TranscriptionCatalog.tinyASRId), .tinyASR)
         XCTAssertEqual(GigaAMFiles.names.count, 4)
+    }
+
+    func testTinyASRPreservesUtterancesAndWordTiming() throws {
+        let json = """
+        [{"text":"Привет","start":-0.1,"end":0.1},{"text":",","start":0.1,"end":0.1,"join":true},{"text":"мир!","start":0.2,"end":0.5}]
+        []
+        [{"text":"Далі.","start":1.0,"end":2.1}]
+        """
+        let segments = try TinyASR.segments(from: Data(json.utf8), meetingId: "meeting", duration: 2)
+        XCTAssertEqual(segments.map(\.text), ["Привет, мир!", "Далі."])
+        XCTAssertEqual(segments.map(\.meetingId), ["meeting", "meeting"])
+        XCTAssertEqual(segments.map(\.startSeconds), [0, 1])
+        XCTAssertEqual(segments.map(\.endSeconds), [0.5, 2])
+    }
+
+    func testTinyASRDownloadRejectsMismatchedChecksum() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let downloaded = temp.appendingPathComponent("download")
+        try Data("invalid".utf8).write(to: downloaded)
+        let asset = try XCTUnwrap(TinyASR.assets.first)
+        XCTAssertThrowsError(try TinyASR.prepare(asset, file: downloaded, in: temp))
+        XCTAssertFalse(fm.fileExists(atPath: temp.appendingPathComponent(asset.name).path))
+        XCTAssertFalse(TinyASR.installed(in: temp))
     }
 
     func testGigaChunksShortAudioSingleChunk() {

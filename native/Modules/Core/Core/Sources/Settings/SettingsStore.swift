@@ -1,12 +1,28 @@
 import Combine
 import Foundation
 
+public enum TinyASRLanguage: String, Codable, CaseIterable, Sendable {
+    case interface, auto, en, ru, uk
+
+    public func languageCode(interfaceLanguage: AppLanguage) -> String? {
+        switch self {
+        case .interface:
+            return interfaceLanguage == .en || interfaceLanguage == .ru ? interfaceLanguage.rawValue : nil
+        case .auto:
+            return nil
+        case .en, .ru, .uk:
+            return rawValue
+        }
+    }
+}
+
 /// User preferences persisted in UserDefaults. The chosen model ids are also
 /// read directly (by key) from the recording pipeline.
 @MainActor
 public final class SettingsStore: ObservableObject {
     public static let summaryKey = "ember.summaryModel"
     public static let whisperKey = "ember.whisperModel"
+    public static let tinyASRLanguageKey = "ember.tinyASRLanguage"
     public static let autoSummaryKey = "ember.autoSummary"
     public static let notificationsKey = "ember.notifications"
     public static let notifyOnStartKey = "ember.notifyOnStart"
@@ -28,6 +44,10 @@ public final class SettingsStore: ObservableObject {
 
     @Published public var whisperModelId: String {
         didSet { UserDefaults.standard.set(whisperModelId, forKey: Self.whisperKey) }
+    }
+
+    @Published public var tinyASRLanguage: TinyASRLanguage {
+        didSet { UserDefaults.standard.set(tinyASRLanguage.rawValue, forKey: Self.tinyASRLanguageKey) }
     }
 
     @Published public var calendarTitlesEnabled: Bool {
@@ -98,6 +118,7 @@ public final class SettingsStore: ObservableObject {
     public init() {
         summaryModelId = UserDefaults.standard.string(forKey: Self.summaryKey) ?? SummaryCatalog.defaultId
         whisperModelId = UserDefaults.standard.string(forKey: Self.whisperKey) ?? TranscriptionCatalog.defaultId
+        tinyASRLanguage = Self.storedTinyASRLanguage
         autoSummary = (UserDefaults.standard.object(forKey: Self.autoSummaryKey) as? Bool) ?? true
         notificationsEnabled = (UserDefaults.standard.object(forKey: Self.notificationsKey) as? Bool) ?? true
         notifyOnStart = (UserDefaults.standard.object(forKey: Self.notifyOnStartKey) as? Bool) ?? true
@@ -148,6 +169,15 @@ public final class SettingsStore: ObservableObject {
     public static func currentWhisperModelId() -> String {
         let stored = UserDefaults.standard.string(forKey: whisperKey) ?? TranscriptionCatalog.defaultId
         return TranscriptionCatalog.spec(for: stored) != nil ? stored : TranscriptionCatalog.defaultId
+    }
+
+    /// The TinyASR language code, with nil selecting automatic detection.
+    public static func currentTinyASRLanguage() -> String? {
+        storedTinyASRLanguage.languageCode(interfaceLanguage: AppLanguage.current)
+    }
+
+    private static var storedTinyASRLanguage: TinyASRLanguage {
+        UserDefaults.standard.string(forKey: tinyASRLanguageKey).flatMap(TinyASRLanguage.init(rawValue:)) ?? .interface
     }
 
     public static func notificationsOn() -> Bool {

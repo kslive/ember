@@ -290,9 +290,7 @@ public struct SettingsView: View {
                 ForEach(g.models) { m in
                     VStack(alignment: .trailing, spacing: 4) {
                         EmberModelCard(name: m.displayName,
-                                       desc: m.engine == .gigaAM
-                                           ? locale.t("model.gigaam.desc") + " · " + locale.t("model.ramHint", ["g": "\(m.ramHintGB)"])
-                                           : locale.t("model.ramHint", ["g": "\(m.ramHintGB)"]),
+                                       desc: locale.transcriptionModelDescription(m),
                                        meta: "\(m.sizeMB) \(sizeUnit)",
                                        badge: badgeText(m.badge),
                                        state: whisperState(m.id), totalMB: m.sizeMB, errorText: whisperError(m.id),
@@ -301,6 +299,9 @@ public struct SettingsView: View {
                             deleteLink(PendingModelDelete(name: m.displayName, size: "\(m.sizeMB) \(sizeUnit)",
                                                           isWhisper: true, id: m.id, repoId: ""))
                         }
+                    }
+                    if m.engine == .tinyASR, settings.whisperModelId == m.id {
+                        tinyASRLanguageRow
                     }
                 }
             }
@@ -325,6 +326,21 @@ public struct SettingsView: View {
             }
             templateSection
             deepseekSection
+        }
+    }
+
+    private var tinyASRLanguageRow: some View {
+        let label = locale.t("settings.tinyasr.language")
+        return settingRow(label) {
+            Picker(label, selection: $settings.tinyASRLanguage) {
+                ForEach(TinyASRLanguage.allCases, id: \.self) { language in
+                    Text(locale.t("settings.tinyasr.language.\(language.rawValue)")).tag(language)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .fixedSize()
+            .hoverCursor()
         }
     }
 

@@ -604,7 +604,8 @@ final class AppModel: ObservableObject {
         // 2. Full re-pass WITHOUT VAD (strict: false) — VAD-chunking dropped quiet speech
         // and truncated the final; the plain pass (leading-silence trimmed per channel)
         // transcribes the whole buffer with correct timecodes.
-        await transcription.ensureLoaded(model: SettingsStore.currentWhisperModelId())
+        let modelId = SettingsStore.currentWhisperModelId()
+        await transcription.ensureLoaded(model: modelId)
         transcription.clearAbort()
         async let micRaw = transcribeChannel(micSamples, meetingId: id, source: .mic, language: lang)
         async let sysRaw = transcribeChannel(systemSamples, meetingId: id, source: .system, language: lang)
@@ -633,6 +634,9 @@ final class AppModel: ObservableObject {
                 segs = await transcription.transcribe(url: audioURL, meetingId: id, language: lang, strict: false)
                 try? FileManager.default.removeItem(at: audioURL)
             }
+        }
+        if modelId == TranscriptionCatalog.tinyASRId, case let .error(message) = transcription.status {
+            showToast(message, tone: .error)
         }
         store.saveTranscript(meetingId: id, segments: segs)
         revision += 1

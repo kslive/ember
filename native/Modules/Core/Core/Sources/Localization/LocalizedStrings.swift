@@ -1,5 +1,18 @@
 import Foundation
 
+extension LocaleManager {
+    public func transcriptionModelDescription(_ model: TranscriptionModelSpec) -> String {
+        switch model.engine {
+        case .tinyASR:
+            return t("model.tinyasr.desc")
+        case .gigaAM:
+            return t("model.gigaam.desc") + " · " + t("model.ramHint", ["g": "\(model.ramHintGB)"])
+        case .whisperKit:
+            return t("model.ramHint", ["g": "\(model.ramHintGB)"])
+        }
+    }
+}
+
 /// Central string table (en/ru/zh). Grows as features are added. Keys are
 /// dotted namespaces, e.g. `nav.settings`, `recording.start`.
 public enum LocalizedStrings {
@@ -29,6 +42,7 @@ public enum LocalizedStrings {
         "editor.blkH3": "Heading 3",
         "dialog.regenEdited.title": "Overwrite your edits?",
         "dialog.regenEdited.msg": "This summary was edited by hand. Regenerating replaces it with fresh AI output.",
+        "models.group.compact": "Compact (tinyasr)",
         "models.group.russian": "Russian speech (GigaAM)",
         "models.group.multilingual": "Multilingual (Whisper)",
         "models.group.light": "Light — 1.7B",
@@ -80,7 +94,7 @@ public enum LocalizedStrings {
         "onb.summary.title": "Summary model",
         "onb.summary.subtitle": "A local AI model that turns the transcript into a structured summary. You can change it anytime in Settings.",
         "onb.whisper.title": "Speech recognition model",
-        "onb.whisper.subtitle": "Whisper turns audio into text. Larger models are more accurate but heavier.",
+        "onb.whisper.subtitle": "Choose a speech model that supports the languages you record.",
         "onb.perm.title": "Sound access",
         "onb.perm.subtitle": "Ember needs the microphone and system audio to record meetings. Audio is processed locally.",
         "onb.perm.mic": "Microphone",
@@ -104,6 +118,7 @@ public enum LocalizedStrings {
         "model.qwen2507.desc": "Updated Qwen3 4B: newer instruct weights + distilled quantization — noticeably more accurate at the same RAM and speed",
         "model.dwq.desc": "Same model, distilled quantization — noticeably closer to full quality at the same RAM and speed",
         "model.gigaam.desc": "Excellent for Russian — 2-3× more accurate than Whisper. Russian only, no punctuation",
+        "model.tinyasr.desc": "Fast offline speech recognition for English, Russian, and Ukrainian",
         "model.tokens": "tokens",
         "meeting.transcript": "Transcript",
         "meeting.summary": "Summary",
@@ -151,6 +166,12 @@ public enum LocalizedStrings {
         "settings.calendar.open": "Open System Settings",
         "settings.summary.title": "Summary model (local)",
         "settings.transcription.title": "Speech recognition model",
+        "settings.tinyasr.language": "Speech language",
+        "settings.tinyasr.language.interface": "Match app language",
+        "settings.tinyasr.language.auto": "Detect automatically",
+        "settings.tinyasr.language.en": "English",
+        "settings.tinyasr.language.ru": "Russian",
+        "settings.tinyasr.language.uk": "Ukrainian",
         "settings.recording.note": "Microphone and system audio are captured automatically while recording.",
         "settings.version": "Version",
         "settings.checkUpdates": "Check for updates",
@@ -279,6 +300,7 @@ public enum LocalizedStrings {
         "editor.blkH3": "Заголовок 3",
         "dialog.regenEdited.title": "Перезаписать правки?",
         "dialog.regenEdited.msg": "Саммари было отредактировано вручную — перегенерация заменит его новым текстом ИИ.",
+        "models.group.compact": "Компактная модель (tinyasr)",
         "models.group.russian": "Русская речь (GigaAM)",
         "models.group.multilingual": "Многоязычные (Whisper)",
         "models.group.light": "Лёгкие — 1.7B",
@@ -330,7 +352,7 @@ public enum LocalizedStrings {
         "onb.summary.title": "Модель для конспектов",
         "onb.summary.subtitle": "Локальная ИИ-модель, которая превращает транскрипт в структурированное саммари. Выбрать можно в любой момент в настройках.",
         "onb.whisper.title": "Модель распознавания речи",
-        "onb.whisper.subtitle": "Whisper расшифровывает аудио в текст. Чем крупнее модель — тем выше точность и нагрузка.",
+        "onb.whisper.subtitle": "Выберите модель, которая поддерживает языки ваших записей.",
         "onb.perm.title": "Доступ к звуку",
         "onb.perm.subtitle": "Ember нужен микрофон и системный звук, чтобы записывать встречи. Аудио обрабатывается локально.",
         "onb.perm.mic": "Микрофон",
@@ -354,6 +376,7 @@ public enum LocalizedStrings {
         "model.qwen2507.desc": "Обновлённый Qwen3 4B: свежие instruct-веса + дистиллированное квантование — заметно точнее при той же памяти и скорости",
         "model.dwq.desc": "Та же модель с дистиллированным квантованием — заметно ближе к полному качеству при той же памяти и скорости",
         "model.gigaam.desc": "Отлично подходит для русского — в 2-3 раза точнее Whisper. Только русский язык, без пунктуации",
+        "model.tinyasr.desc": "Быстрое офлайн-распознавание английской, русской и украинской речи",
         "model.tokens": "токенов",
         "meeting.transcript": "Транскрипт",
         "meeting.summary": "Саммари",
@@ -401,6 +424,12 @@ public enum LocalizedStrings {
         "settings.calendar.open": "Открыть Системные настройки",
         "settings.summary.title": "Модель саммари (локальная)",
         "settings.transcription.title": "Модель распознавания речи",
+        "settings.tinyasr.language": "Язык речи",
+        "settings.tinyasr.language.interface": "Как в интерфейсе",
+        "settings.tinyasr.language.auto": "Определять автоматически",
+        "settings.tinyasr.language.en": "Английский",
+        "settings.tinyasr.language.ru": "Русский",
+        "settings.tinyasr.language.uk": "Украинский",
         "settings.recording.note": "Микрофон и системный звук захватываются автоматически во время записи.",
         "settings.version": "Версия",
         "settings.checkUpdates": "Проверить обновления",
@@ -531,6 +560,7 @@ extension LocalizedStrings {
         "editor.blkH3": "三级标题",
         "dialog.regenEdited.title": "覆盖你的修改？",
         "dialog.regenEdited.msg": "此摘要已手动编辑——重新生成将用全新的 AI 文本替换它。",
+        "models.group.compact": "轻量模型（tinyasr）",
         "models.group.russian": "俄语语音（GigaAM）",
         "models.group.multilingual": "多语言（Whisper）",
         "models.group.light": "轻量 — 1.7B",
@@ -582,7 +612,7 @@ extension LocalizedStrings {
         "onb.summary.title": "摘要模型",
         "onb.summary.subtitle": "本地 AI 模型，把转写整理成结构化摘要。可随时在设置中更改。",
         "onb.whisper.title": "语音识别模型",
-        "onb.whisper.subtitle": "Whisper 把音频转成文字。模型越大越准确，但更占资源。",
+        "onb.whisper.subtitle": "请选择支持录音语言的语音识别模型。",
         "onb.perm.title": "声音访问",
         "onb.perm.subtitle": "Ember 需要麦克风和系统声音来录制会议。音频在本地处理。",
         "onb.perm.mic": "麦克风",
@@ -606,6 +636,7 @@ extension LocalizedStrings {
         "model.qwen2507.desc": "升级版 Qwen3 4B：更新的指令权重 + 蒸馏量化——同等内存和速度下明显更准确",
         "model.dwq.desc": "同一模型的蒸馏量化版——同等内存和速度下明显更接近完整精度",
         "model.gigaam.desc": "俄语最佳选择——比 Whisper 准确 2-3 倍。仅支持俄语，无标点",
+        "model.tinyasr.desc": "快速离线语音识别，支持英语、俄语和乌克兰语",
         "model.tokens": "个 token",
         "meeting.transcript": "转写",
         "meeting.summary": "摘要",
@@ -653,6 +684,12 @@ extension LocalizedStrings {
         "settings.calendar.open": "打开系统设置",
         "settings.summary.title": "摘要模型（本地）",
         "settings.transcription.title": "语音识别模型",
+        "settings.tinyasr.language": "语音语言",
+        "settings.tinyasr.language.interface": "跟随应用语言",
+        "settings.tinyasr.language.auto": "自动检测",
+        "settings.tinyasr.language.en": "英语",
+        "settings.tinyasr.language.ru": "俄语",
+        "settings.tinyasr.language.uk": "乌克兰语",
         "settings.recording.note": "录制时自动采集麦克风与系统声音。",
         "settings.version": "版本",
         "settings.checkUpdates": "检查更新",
