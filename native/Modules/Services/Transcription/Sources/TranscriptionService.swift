@@ -63,6 +63,11 @@ public final class TranscriptionService: ObservableObject {
 
     public init() {
         refreshStates()
+        let tinyId = TranscriptionCatalog.tinyASRId
+        if SettingsStore.currentWhisperModelId() == tinyId,
+           TinyASR.hasCachedWeights(in: Self.modelDir(tinyId)) {
+            startDownload(tinyId)
+        }
     }
 
     public var isReady: Bool {
@@ -114,15 +119,19 @@ public final class TranscriptionService: ObservableObject {
     public func cancelDownload(_ variant: String) {
         tasks[variant]?.cancel()
         tasks[variant] = nil
-        try? FileManager.default.removeItem(at: Self.modelDir(variant))
+        if TranscriptionCatalog.engine(for: variant) != .tinyASR {
+            try? FileManager.default.removeItem(at: Self.modelDir(variant))
+        }
         states[variant] = isDownloaded(variant) ? .ready : .absent
     }
 
     public func cancelAllDownloads() {
         for (id, t) in tasks {
             t.cancel()
-            try? FileManager.default.removeItem(at: Self.modelDir(id))
-            states[id] = .absent
+            if TranscriptionCatalog.engine(for: id) != .tinyASR {
+                try? FileManager.default.removeItem(at: Self.modelDir(id))
+            }
+            states[id] = isDownloaded(id) ? .ready : .absent
         }
         tasks.removeAll()
     }
@@ -186,6 +195,11 @@ public final class TranscriptionService: ObservableObject {
         var completedBytes: Int64 = 0
         for asset in TinyASR.assets {
             try Task.checkCancellation()
+            let reused = try await Task.detached(priority: .utility) {
+                try TinyASR.reuseVerified(asset, from: dir, in: stage)
+            }.value
+            try Task.checkCancellation()
+            if reused { continue }
             let (tmp, response) = try await URLSession.shared.download(from: asset.url)
             defer { try? fm.removeItem(at: tmp) }
             guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
@@ -456,6 +470,13 @@ public final class TranscriptionService: ObservableObject {
         } catch {
             return []
         }
+    }
+
+    public func makeTinyASRLiveStream(meetingId: String = "") throws -> TinyASRLiveStream? {
+        guard let tinyDirectory else { return nil }
+        return try TinyASR.liveStream(dir: tinyDirectory, meetingId: meetingId,
+                                      language: SettingsStore.currentTinyASRLanguage(),
+                                      startLanguage: AppLanguage.current.rawValue)
     }
 
     private func transcribeTiny(_ samples: [Float], meetingId: String, dir: URL,

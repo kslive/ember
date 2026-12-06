@@ -86,7 +86,7 @@ Ember 录制会议（麦克风 + 系统音频），在本机转写，并写出�
 
 需要 **Apple Silicon** 上的 **macOS 14.4+**。
 
-1. 从 [Releases](../../releases/latest) 页面下载 `Ember_1.7.0_aarch64.dmg`。
+1. 从 [Releases](../../releases/latest) 页面下载 `Ember_1.7.1_aarch64.dmg`。
 2. 将 **Ember.app** 拖入 **应用程序**。
 3. 应用为 ad-hoc 签名（未经过 Apple 公证），首次启动会被拦截。可右键 **Ember.app →
    打开 → 打开**，或在终端运行：

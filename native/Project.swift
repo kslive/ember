@@ -8,8 +8,8 @@ let baseSettings: SettingsDictionary = [
     "DEVELOPMENT_TEAM": "",
     "ENABLE_HARDENED_RUNTIME": "YES",
     "SWIFT_VERSION": "5.0",
-    "MARKETING_VERSION": "1.7.0",
-    "CURRENT_PROJECT_VERSION": "17",
+    "MARKETING_VERSION": "1.7.1",
+    "CURRENT_PROJECT_VERSION": "18",
     "ENABLE_USER_SCRIPT_SANDBOXING": "NO",
 ]
 

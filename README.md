@@ -93,7 +93,7 @@ the Obsidian button is back.
 
 Requires **macOS 14.4+** on **Apple Silicon**.
 
-1. Download `Ember_1.7.0_aarch64.dmg` from the [Releases](../../releases/latest) page.
+1. Download `Ember_1.7.1_aarch64.dmg` from the [Releases](../../releases/latest) page.
 2. Drag **Ember.app** into **Applications**.
 3. The app is ad-hoc signed (not notarized), so the first launch is blocked. Either
    right-click **Ember.app → Open → Open**, or run:

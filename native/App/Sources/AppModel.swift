@@ -266,7 +266,13 @@ final class AppModel: ObservableObject {
         liveTask?.cancel()
         liveTask = Task { [weak self] in
             guard let self else { return }
-            await transcription.ensureLoaded(model: SettingsStore.currentWhisperModelId())
+            let model = SettingsStore.currentWhisperModelId()
+            await transcription.ensureLoaded(model: model)
+            guard !Task.isCancelled, isRecordingActive else { return }
+            if TranscriptionCatalog.engine(for: model) == .tinyASR {
+                await runTinyASRLiveLoop(meetingId: meetingId)
+                return
+            }
             var mic = LiveState(), sys = LiveState()
             var sleepNs: UInt64 = 1_800_000_000
             while !Task.isCancelled, isRecordingActive {
@@ -281,16 +287,117 @@ final class AppModel: ObservableObject {
                                         tailFrom: { self.engine.liveSystemSlice(from: $0) })
                 if Task.isCancelled { break }
                 liveSegments = TranscriptMerge.merge(mic: mic.live, system: sys.live)
-                syncLiveOverlay()
-                if SettingsStore.liveOverlayOn() {
-                    liveContext.ingest(text: speakerTranscript(liveSegments))
-                }
+                updateLiveOverlay()
                 // Adaptive pacing: never stack decode cycles — if a cycle took longer
                 // than the base interval, rest at least that long (capped at 4s).
                 let d = (ContinuousClock.now - t0).components
                 let cycleSeconds = Double(d.seconds) + Double(d.attoseconds) / 1e18
                 sleepNs = UInt64(min(4.0, max(1.8, cycleSeconds)) * 1_000_000_000)
             }
+        }
+    }
+
+    @MainActor
+    private final class TinyLiveTranscript {
+        var mic: [TranscriptSegment] = []
+        var system: [TranscriptSegment] = []
+        var reportedError = false
+    }
+
+    private func runTinyASRLiveLoop(meetingId: String) async {
+        let output = TinyLiveTranscript()
+        // Each channel gets its own recognizer and audio clock. A quiet or slow
+        // channel must not hold back the other channel's provisional words.
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await self.consumeTinyASRAudio(meetingId: meetingId, source: .mic, output: output)
+            }
+            group.addTask {
+                await self.consumeTinyASRAudio(meetingId: meetingId, source: .system, output: output)
+            }
+            // Keep the summary overlay at the existing cadence while words
+            // arrive independently of the overlay and of each other.
+            while !Task.isCancelled, isRecordingActive {
+                do { try await Task.sleep(for: .milliseconds(1800)) } catch { break }
+                guard !Task.isCancelled, engine.status == .recording else { continue }
+                updateLiveOverlay()
+            }
+            group.cancelAll()
+        }
+    }
+
+    private func consumeTinyASRAudio(meetingId: String, source: TranscriptSource, output: TinyLiveTranscript) async {
+        do {
+            guard let stream = try transcription.makeTinyASRLiveStream(meetingId: meetingId) else {
+                let message = if case let .error(error) = transcription.status {
+                    error
+                } else {
+                    "The live recognizer was not loaded."
+                }
+                reportTinyASRLiveFailure(message, output: output)
+                return
+            }
+            defer { stream.stop() }
+            try await withTaskCancellationHandler {
+                var cursor = 0
+                var committed: [TranscriptSegment] = []
+                var partial: TranscriptSegment?
+                while !Task.isCancelled, isRecordingActive {
+                    try await Task.sleep(for: .milliseconds(100))
+                    guard engine.status == .recording, recordingId == meetingId else { continue }
+                    // Accumulator indices use the shared capture clock and include
+                    // silence. Send each sample once, including gaps and pauses.
+                    let samples = source == .mic ? engine.liveMicSlice(from: cursor) : engine.liveSystemSlice(from: cursor)
+                    for start in stride(from: 0, to: samples.count, by: 3200) {
+                        try Task.checkCancellation()
+                        let end = min(start + 3200, samples.count)
+                        let updates = try await stream.push(Array(samples[start ..< end]))
+                        try Task.checkCancellation()
+                        guard recordingId == meetingId, isRecordingActive else { return }
+                        cursor += end - start
+                        let previousCount = committed.count
+                        let previousPartial = partial
+                        for update in updates {
+                            for var segment in update.committed {
+                                segment.source = source
+                                committed.append(segment)
+                            }
+                            var nextPartial = update.partial
+                            nextPartial?.source = source
+                            if update.committed.isEmpty, let id = partial?.id { nextPartial?.id = id }
+                            partial = nextPartial
+                        }
+                        if committed.count != previousCount || partial != previousPartial {
+                            var rows = committed
+                            if let partial { rows.append(partial) }
+                            if source == .mic { output.mic = rows } else { output.system = rows }
+                            liveSegments = TranscriptMerge.merge(mic: output.mic, system: output.system)
+                        }
+                    }
+                }
+            } onCancel: {
+                stream.stop()
+            }
+        } catch is CancellationError {
+            // Normal stop, restart, or quit.
+        } catch {
+            if !Task.isCancelled, recordingId == meetingId {
+                reportTinyASRLiveFailure(error.localizedDescription, output: output)
+            }
+        }
+    }
+
+    private func reportTinyASRLiveFailure(_ message: String, output: TinyLiveTranscript) {
+        guard !output.reportedError else { return }
+        output.reportedError = true
+        Self.log.error("TinyASR live stream failed: \(message, privacy: .private)")
+        showToast(tr("toast.tinyASRLiveFailed"), tone: .error)
+    }
+
+    private func updateLiveOverlay() {
+        syncLiveOverlay()
+        if SettingsStore.liveOverlayOn() {
+            liveContext.ingest(text: speakerTranscript(liveSegments))
         }
     }
 
@@ -601,14 +708,14 @@ final class AppModel: ObservableObject {
             return
         }
 
-        // 2. Full re-pass WITHOUT VAD (strict: false) — VAD-chunking dropped quiet speech
-        // and truncated the final; the plain pass (leading-silence trimmed per channel)
-        // transcribes the whole buffer with correct timecodes.
+        // 2. Re-pass both complete capture tracks. TinyASR uses its own speech
+        // detector, including quiet speech the Whisper peak gate would drop.
         let modelId = SettingsStore.currentWhisperModelId()
+        let engine = TranscriptionCatalog.engine(for: modelId)
         await transcription.ensureLoaded(model: modelId)
         transcription.clearAbort()
-        async let micRaw = transcribeChannel(micSamples, meetingId: id, source: .mic, language: lang)
-        async let sysRaw = transcribeChannel(systemSamples, meetingId: id, source: .system, language: lang)
+        async let micRaw = transcribeChannel(micSamples, meetingId: id, source: .mic, language: lang, engine: engine)
+        async let sysRaw = transcribeChannel(systemSamples, meetingId: id, source: .system, language: lang, engine: engine)
         let micSegs = await micRaw
         let sysSegs = await sysRaw
         // Aborted mid-transcription: the partial re-pass is unusable — bail and let
@@ -620,12 +727,28 @@ final class AppModel: ObservableObject {
         Self.logChannels(micSamples: micSamples, systemSamples: systemSamples, micSegs: micSegs, sysSegs: sysSegs)
         let rePass = TranscriptMerge.merge(mic: micSegs, system: sysSegs)
 
-        // 3. Keep the richer of {live, re-pass} → the final is never shorter than live.
+        // 3. A TinyASR final pass replaces provisional text for its channel.
+        // Keep live text for any channel the final pass could not transcribe.
         let liveLen = segs.reduce(0) { $0 + $1.text.count }
         let rePassLen = rePass.reduce(0) { $0 + $1.text.count }
-        let useRepass = !rePass.isEmpty && rePassLen >= liveLen
-        if useRepass { segs = rePass }
-        Self.log.info("final source=\(useRepass ? "repass" : "live", privacy: .public) live=\(liveLen, privacy: .public) repass=\(rePassLen, privacy: .public)")
+        let finalSource: String
+        if engine == .tinyASR, !rePass.isEmpty {
+            let fallbackMic = micSegs.isEmpty ? segs.filter { $0.source == .mic } : []
+            let fallbackSystem = sysSegs.isEmpty ? segs.filter { $0.source == .system } : []
+            if fallbackMic.isEmpty, fallbackSystem.isEmpty {
+                segs = rePass
+                finalSource = "repass"
+            } else {
+                segs = TranscriptMerge.merge(mic: micSegs + fallbackMic, system: sysSegs + fallbackSystem)
+                finalSource = "repass+live"
+            }
+        } else if !rePass.isEmpty, rePassLen >= liveLen {
+            segs = rePass
+            finalSource = "repass"
+        } else {
+            finalSource = "live"
+        }
+        Self.log.info("final source=\(finalSource, privacy: .public) live=\(liveLen, privacy: .public) repass=\(rePassLen, privacy: .public)")
 
         // 4. File-mix fallback only if both live and re-pass produced nothing.
         if segs.isEmpty {
@@ -789,14 +912,19 @@ final class AppModel: ObservableObject {
         return tr("toast.summaryFailed")
     }
 
-    /// Transcribes ONE channel's full buffer with the leading silence trimmed off —
-    /// Whisper snaps speech to t=0 on a long silent lead-in, so feed it only from the
-    /// first real sample and add the trimmed offset back to each segment. Tags the
-    /// source; empty when the channel is silent.
+    /// Transcribes one channel and tags its source. The legacy engines trim
+    /// leading silence and offset the result back to the shared capture clock.
+    /// TinyASR needs the full track to retain quiet speech and its native timing.
     private func transcribeChannel(_ samples: [Float], meetingId id: String, source: TranscriptSource,
-                                   language: String) async -> [TranscriptSegment] {
-        guard AudioLevel.peak(samples) > Self.silencePeak else { return [] }
-        let lead = AudioLevel.leadingSilence(samples, threshold: Self.silencePeak)
+                                   language: String, engine: TranscriptionEngine) async -> [TranscriptSegment] {
+        guard !samples.isEmpty else { return [] }
+        let lead: Int
+        if engine == .tinyASR {
+            lead = 0
+        } else {
+            guard AudioLevel.peak(samples) > Self.silencePeak else { return [] }
+            lead = AudioLevel.leadingSilence(samples, threshold: Self.silencePeak)
+        }
         let trimmed = lead > 0 ? Array(samples[lead...]) : samples
         let base = Double(lead) / 16000.0
         let segs = await transcription.transcribeSamples(trimmed, meetingId: id, language: language, strict: false,
