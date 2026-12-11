@@ -12,6 +12,9 @@
 #                     EMBER_MLX_INSTALL=rust/vendor/build/mlx-install-app for app bundles)
 # Recipe: docs/rust-port/research/ml-stack.md §2.3. Output layout:
 #   include/{mlx,mlx/c}  lib/{libmlx.a,libmlxc.a,mlx.metallib}  .ember-mlx-stamp
+# --x86_64 builds the Intel slice into <install>-x86_64 (universal app bundles link it for
+# x86_64-apple-darwin). Like the x86_64 slice of Ember 1.7.1's Cmlx.framework (mlx-swift builds the
+# same sources for both arches) it keeps the Metal backend; MLX's CMake sees the arm64 host processor.
 #
 # Inputs (all pinned, sha256-verified):
 #   - MLX @ ce45c52 (= mlx-swift 0.31.6 submodule Source/Cmlx/mlx) + rust/vendor/mlx-patches/*.patch
@@ -20,8 +23,8 @@
 #   - metal-cpp_26, nlohmann/json 3.11.3, fmt 12.1.0 (what MLX's CMake would FetchContent)
 #   - rust/resources/mlx/mlx.metallib (JIT-mode metallib from Ember 1.7.1, checked against SHA256SUMS)
 #
-# Idempotent: skips when the stamp (hash of every input) matches. Flags: --app, --force (rebuild),
-# --clean (of the selected mode).
+# Idempotent: skips when the stamp (hash of every input) matches. Flags: --app, --x86_64,
+# --force (rebuild), --clean (of the selected mode).
 # Offline / mirrors: EMBER_MLX_DOWNLOADS=<dir> is used as the archive cache (pre-seed it with the
 # file names below); EMBER_MLX_MIRROR=<base URL> fetches <base>/<file name> before the upstream URL.
 # Every archive is sha256-verified wherever it came from.
@@ -31,9 +34,13 @@ RUST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$RUST_DIR/vendor"
 OUT="$VENDOR/build"
 DL="${EMBER_MLX_DOWNLOADS:-$OUT/downloads}"
-MODE=dev
-for a in "$@"; do [ "$a" = "--app" ] && MODE=app; done
+MODE=dev; ARCH=arm64
+for a in "$@"; do
+  [ "$a" = "--app" ] && MODE=app
+  [ "$a" = "--x86_64" ] && ARCH=x86_64
+done
 if [ $MODE = app ]; then SUFFIX=-app; else SUFFIX=; fi
+[ $ARCH = x86_64 ] && SUFFIX="$SUFFIX-x86_64"
 SRC="$OUT/src$SUFFIX"
 INSTALL="$OUT/mlx-install$SUFFIX"
 MLX_BUILD="$OUT/mlx-build$SUFFIX"
@@ -60,10 +67,10 @@ ARCHIVES=(
 FORCE=0
 for a in "$@"; do
   case "$a" in
-    --app) ;;
+    --app|--x86_64) ;;
     --force) FORCE=1 ;;
-    --clean) rm -rf "$SRC" "$MLX_BUILD" "$MLXC_BUILD" "$INSTALL"; echo "build-mlx: cleaned ($MODE)"; exit 0 ;;
-    *) echo "usage: $0 [--app] [--force|--clean]" >&2; exit 2 ;;
+    --clean) rm -rf "$SRC" "$MLX_BUILD" "$MLXC_BUILD" "$INSTALL"; echo "build-mlx: cleaned ($MODE $ARCH)"; exit 0 ;;
+    *) echo "usage: $0 [--app] [--x86_64] [--force|--clean]" >&2; exit 2 ;;
   esac
 done
 
@@ -80,7 +87,7 @@ have_lib=$(shasum -a 256 "$METALLIB" | awk '{print $1}')
 stamp=$( {
   cat "${BASH_SOURCE[0]}"
   cat "$PATCHES"/*.patch
-  echo "$have_lib $DEPLOY $MODE $METAL_PATH"
+  echo "$have_lib $DEPLOY $MODE $METAL_PATH $ARCH"
 } | shasum -a 256 | awk '{print $1}')
 if [ $FORCE = 0 ] && [ -f "$INSTALL/.ember-mlx-stamp" ] && [ "$(cat "$INSTALL/.ember-mlx-stamp")" = "$stamp" ] \
    && [ -f "$INSTALL/lib/libmlx.a" ] && [ -f "$INSTALL/lib/libmlxc.a" ]; then
@@ -127,7 +134,7 @@ done
 
 # --- MLX (static, JIT) ---
 cmake -S "$SRC/mlx" -B "$MLX_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
   -DMLX_METAL_JIT=ON -DBUILD_SHARED_LIBS=OFF -DMLX_BUILD_TESTS=OFF -DMLX_BUILD_EXAMPLES=OFF \
   -DMLX_BUILD_BENCHMARKS=OFF -DMLX_BUILD_PYTHON_BINDINGS=OFF -DMLX_BUILD_GGUF=OFF -DMLX_BUILD_SAFETENSORS=ON \
   -DMLX_PREGENERATED_JIT_DIR="$SRC/mlx-generated" -DMLX_PREBUILT_METALLIB="$METALLIB" \
@@ -142,7 +149,7 @@ cmake --install "$MLX_BUILD"
 
 # --- mlx-c (static, against the MLX above) ---
 cmake -S "$SRC/mlx-c" -B "$MLXC_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
   -DMLX_C_USE_SYSTEM_MLX=ON -DMLX_C_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF \
   -DMLX_DIR="$INSTALL/share/cmake/MLX" -DCMAKE_INSTALL_PREFIX="$INSTALL"
 cmake --build "$MLXC_BUILD"

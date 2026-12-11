@@ -35,7 +35,6 @@ pub mod keys {
     pub const TINY_ASR_LANGUAGE: &str = "ember.tinyASRLanguage";
     pub const AUTO_SUMMARY: &str = "ember.autoSummary";
     pub const NOTIFICATIONS: &str = "ember.notifications";
-    pub const NOTIFY_ON_START: &str = "ember.notifyOnStart";
     pub const EXPORT_FOLDER: &str = "ember.exportFolder";
     pub const MIC_DEVICE: &str = "ember.micDevice";
     pub const SYSTEM_DEVICE: &str = "ember.systemDevice";
@@ -118,7 +117,6 @@ pub enum SettingsField {
     CalendarTitlesEnabled,
     AutoSummary,
     NotificationsEnabled,
-    NotifyOnStart,
     ExportFolderPath,
     PreferredMicUID,
     PreferredSystemUID,
@@ -146,7 +144,6 @@ pub struct SettingsStore {
     calendar_titles_enabled: bool,
     auto_summary: bool,
     notifications_enabled: bool,
-    notify_on_start: bool,
     export_folder_path: String,
     preferred_mic_uid: String,
     preferred_system_uid: String,
@@ -195,7 +192,6 @@ impl SettingsStore {
     pub const TINY_ASR_LANGUAGE_KEY: &'static str = keys::TINY_ASR_LANGUAGE;
     pub const AUTO_SUMMARY_KEY: &'static str = keys::AUTO_SUMMARY;
     pub const NOTIFICATIONS_KEY: &'static str = keys::NOTIFICATIONS;
-    pub const NOTIFY_ON_START_KEY: &'static str = keys::NOTIFY_ON_START;
     pub const EXPORT_FOLDER_KEY: &'static str = keys::EXPORT_FOLDER;
     pub const MIC_DEVICE_KEY: &'static str = keys::MIC_DEVICE;
     pub const SYSTEM_DEVICE_KEY: &'static str = keys::SYSTEM_DEVICE;
@@ -226,7 +222,6 @@ impl SettingsStore {
             tiny_asr_language: stored_tiny_asr_language(&*p),
             auto_summary: b(Self::AUTO_SUMMARY_KEY, true),
             notifications_enabled: b(Self::NOTIFICATIONS_KEY, true),
-            notify_on_start: b(Self::NOTIFY_ON_START_KEY, true),
             export_folder_path: s(Self::EXPORT_FOLDER_KEY).unwrap_or_else(Self::default_export_folder),
             preferred_mic_uid: s(Self::MIC_DEVICE_KEY).unwrap_or_default(),
             preferred_system_uid: s(Self::SYSTEM_DEVICE_KEY).unwrap_or_default(),
@@ -262,7 +257,6 @@ impl SettingsStore {
     bool_prop!(calendar_titles_enabled, set_calendar_titles_enabled, Self::CALENDAR_TITLES_KEY, CalendarTitlesEnabled);
     bool_prop!(auto_summary, set_auto_summary, Self::AUTO_SUMMARY_KEY, AutoSummary);
     bool_prop!(notifications_enabled, set_notifications_enabled, Self::NOTIFICATIONS_KEY, NotificationsEnabled);
-    bool_prop!(notify_on_start, set_notify_on_start, Self::NOTIFY_ON_START_KEY, NotifyOnStart);
     string_prop!(export_folder_path, set_export_folder_path, Self::EXPORT_FOLDER_KEY, ExportFolderPath);
     string_prop!(preferred_mic_uid, set_preferred_mic_uid, Self::MIC_DEVICE_KEY, PreferredMicUID);
     string_prop!(preferred_system_uid, set_preferred_system_uid, Self::SYSTEM_DEVICE_KEY, PreferredSystemUID);
@@ -393,10 +387,6 @@ impl SettingsStore {
         prefs::standard().bool(Self::NOTIFICATIONS_KEY).unwrap_or(true)
     }
 
-    pub fn notify_on_start_on() -> bool {
-        prefs::standard().bool(Self::NOTIFY_ON_START_KEY).unwrap_or(true)
-    }
-
     pub fn auto_summary_on() -> bool {
         prefs::standard().bool(Self::AUTO_SUMMARY_KEY).unwrap_or(true)
     }
@@ -480,22 +470,6 @@ mod tests {
         run(|p| {
             p.set_bool(SettingsStore::NOTIFICATIONS_KEY, false);
             assert!(!SettingsStore::notifications_on());
-        });
-    }
-
-    #[test]
-    fn test_notify_on_start_defaults_on() {
-        run(|p| {
-            p.remove(SettingsStore::NOTIFY_ON_START_KEY);
-            assert!(SettingsStore::notify_on_start_on());
-        });
-    }
-
-    #[test]
-    fn test_notify_on_start_reads_stored() {
-        run(|p| {
-            p.set_bool(SettingsStore::NOTIFY_ON_START_KEY, false);
-            assert!(!SettingsStore::notify_on_start_on());
         });
     }
 
@@ -666,7 +640,7 @@ mod tests {
             // Fresh install (not onboarded): the Rust port's default (Swift: qwen3:4b-2507).
             assert_eq!(s.summary_model_id(), "qwen3.5:4b");
             assert_eq!(s.whisper_model_id(), "tinyasr-en-ru-uk");
-            assert!(s.auto_summary() && s.notifications_enabled() && s.notify_on_start());
+            assert!(s.auto_summary() && s.notifications_enabled());
             assert!(!s.deferred_processing() && !s.calendar_titles_enabled() && !s.live_overlay());
             assert_eq!(s.export_folder_path(), SettingsStore::default_export_folder());
             assert_eq!(s.preferred_mic_uid(), "");

@@ -35,8 +35,10 @@ Non-catalog ids (e.g. old `openai_whisper-*`): `is_downloaded` false, `start_dow
 `drop_whisper(&ModelLocations) -> Option<WhisperMigration { previous_model, reselected, removed, freed_bytes }>`,
 once per install (`ember.whisperRemoved = true`); called by `TranscriptionService::new()` before
 anything reads `ember.whisperModel` (so construct the service before `SettingsStore::new()`, as
-`lifecycle::launch` does). Non-catalog selection → TinyASR (+ download starts); deletes
-`<AppSupport>/models/argmaxinc/whisperkit-coreml` and `models/openai/whisper-*`; logs at default level.
+`lifecycle::launch` does). Non-catalog selection, or no stored selection on an onboarded install
+(1.7.1's implicit Whisper Large V3 Turbo) → TinyASR (+ download starts); deletes
+`<AppSupport>/models/argmaxinc/whisperkit-coreml` and `models/openai/whisper-*` — only real
+directories, never through a symlink (`models`, `argmaxinc`, `openai` included); logs at default level.
 
 Segments carry `source = Unknown`; callers set `source`.
 

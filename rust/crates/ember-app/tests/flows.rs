@@ -44,7 +44,7 @@ fn prefs() -> Arc<dyn ember_core::prefs::PrefsBackend> {
 
 fn reset_prefs(home: &std::path::Path) {
     let p = prefs();
-    for k in [keys::DEFERRED_PROCESSING, keys::AUTO_SUMMARY, keys::NOTIFY_ON_START, keys::CALENDAR_TITLES, keys::LIVE_OVERLAY] {
+    for k in [keys::DEFERRED_PROCESSING, keys::AUTO_SUMMARY, keys::CALENDAR_TITLES, keys::LIVE_OVERLAY] {
         p.remove(k);
     }
     p.set_string(keys::LANGUAGE, "en");
@@ -167,7 +167,7 @@ fn manual_pipeline(home: &std::path::Path) {
     r.model.start_recording(false);
     wait_recording(&r);
     let started = SystemTime::now();
-    assert_eq!(toast_text(&r.model), Some((tr("toast.recReminder"), ToastTone::Warn)), "notifyOnStart default → reminder");
+    assert_eq!(toast_text(&r.model), Some((tr("toast.recStarted"), ToastTone::Info)), "recording start → plain toast");
     assert!(pump_until(T, || r.platform.notifications().iter().any(|n| n.ends_with("Recording started"))));
     assert!(matches!(r.model.menu_bar_state(true), MenuBarState::Recording { paused: false }));
     assert_eq!(r.model.menu_bar_symbol(), "waveform.circle.fill");

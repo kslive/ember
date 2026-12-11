@@ -1,7 +1,10 @@
 //! Ember 2.0 migration (Rust-port addition): Chinese is no longer a product language. Runs once
 //! on the first 2.0 launch, before `LocaleManager` reads `ember.language`:
 //! 1. UI language `ember.language = zh` → `en` (summaries follow the UI language, so they switch
-//!    to English too; there is no separate summary-language preference).
+//!    to English too; there is no separate summary-language preference). The TinyASR language
+//!    keeps its 1.7.1 behaviour: `ember.tinyASRLanguage` unset / `interface` meant automatic
+//!    detection under a Chinese UI (`TinyASRLanguage.languageCode`), so it is pinned to `auto`
+//!    instead of silently following the new English UI.
 //! 2. Starter templates seeded in Chinese (`ember.templatesLanguage = zh`): every built-in file
 //!    still byte-identical to the 1.7.1 zh text is rewritten in the (migrated) UI language; a
 //!    user-edited one is kept as is, a deleted one stays deleted, custom templates are never
@@ -18,6 +21,7 @@ use std::path::Path;
 use crate::generated::builtin_templates::LEGACY_ZH_FINGERPRINTS;
 use crate::localization::{AppLanguage, LocaleManager};
 use crate::prefs::{self, PrefsBackend};
+use crate::settings::{TinyASRLanguage, keys};
 use crate::summary_templates::{SummaryTemplates, write_atomic};
 
 /// Set once the migration ran (fresh installs included).
@@ -30,6 +34,8 @@ const LEGACY_RAW: &str = "zh";
 pub struct Outcome {
     /// `ember.language` was `zh` and is now `en`.
     pub ui_language_reset: bool,
+    /// `ember.tinyASRLanguage` (unset / `interface` under the zh UI) was pinned to `auto`.
+    pub tiny_asr_auto: bool,
     /// Untouched zh starter files rewritten in the UI language.
     pub reseeded: Vec<&'static str>,
     /// User-edited zh starter files left as they were.
@@ -55,6 +61,11 @@ fn run_with(p: &dyn PrefsBackend, templates_dir: &Path, fingerprints: &[(&'stati
     if p.string(LocaleManager::STORAGE_KEY).as_deref() == Some(LEGACY_RAW) {
         p.set_string(LocaleManager::STORAGE_KEY, AppLanguage::En.raw_value());
         out.ui_language_reset = true;
+        let tiny = p.string(keys::TINY_ASR_LANGUAGE).as_deref().and_then(TinyASRLanguage::from_raw);
+        if matches!(tiny, None | Some(TinyASRLanguage::Interface)) {
+            p.set_string(keys::TINY_ASR_LANGUAGE, TinyASRLanguage::Auto.raw_value());
+            out.tiny_asr_auto = true;
+        }
     }
     if p.string(SummaryTemplates::SEEDED_LANGUAGE_KEY).as_deref() == Some(LEGACY_RAW) {
         let lang = AppLanguage::current_in(p);
@@ -143,6 +154,8 @@ mod tests {
 
         let out = run_with(&p, &dir, &fingerprints()).unwrap();
         assert!(out.ui_language_reset);
+        assert!(out.tiny_asr_auto, "1.7.1 zh UI + interface = auto-detect; kept as auto");
+        assert_eq!(p.string(keys::TINY_ASR_LANGUAGE).as_deref(), Some("auto"));
         assert_eq!(out.kept, vec![daily]);
         assert_eq!(out.reseeded.len(), 6);
         assert_eq!(p.string(LocaleManager::STORAGE_KEY).as_deref(), Some("en"));
@@ -172,6 +185,8 @@ mod tests {
         p.set_string(LocaleManager::STORAGE_KEY, "ru");
         let out = run_with(&p, &dir, &fingerprints()).unwrap();
         assert!(!out.ui_language_reset);
+        assert!(!out.tiny_asr_auto);
+        assert_eq!(p.string(keys::TINY_ASR_LANGUAGE), None);
         assert_eq!(out.reseeded.len(), 8);
         assert_eq!(p.string(LocaleManager::STORAGE_KEY).as_deref(), Some("ru"));
         assert_eq!(p.string(SummaryTemplates::SEEDED_LANGUAGE_KEY).as_deref(), Some("ru"));
@@ -196,6 +211,60 @@ mod tests {
         assert_eq!(run_in(&fresh, &dir), Some(Outcome::default()));
         assert_eq!(fresh.string(LocaleManager::STORAGE_KEY), None);
         assert_eq!(LocaleManager::resolve_system_language("zh-Hans-CN"), AppLanguage::En);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn zh_ui_tiny_asr_language_keeps_1_7_1_behaviour() {
+        let dir = scratch_dir();
+        // Explicit choices stay; `interface` / garbage (both read as `interface`) become `auto`.
+        for (stored, want) in
+            [("interface", "auto"), ("bogus", "auto"), ("auto", "auto"), ("en", "en"), ("ru", "ru"), ("uk", "uk")]
+        {
+            let p = MemoryPrefs::new();
+            p.set_string(LocaleManager::STORAGE_KEY, "zh");
+            p.set_string(keys::TINY_ASR_LANGUAGE, stored);
+            let out = run_in(&p, &dir).unwrap();
+            assert_eq!(out.tiny_asr_auto, matches!(stored, "interface" | "bogus"), "{stored}");
+            assert_eq!(p.string(keys::TINY_ASR_LANGUAGE).as_deref(), Some(want), "{stored}");
+            let code = TinyASRLanguage::from_raw(want).unwrap().language_code(AppLanguage::current_in(&p));
+            assert_eq!(code, if want == "auto" { None } else { Some(want) }, "{stored}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The real 1.7.1 starter files, written by Swift itself: `EMBER_LEGACY_TEMPLATES` names a
+    /// folder with `zh/`, `en/`, `ru/` sub-folders, each holding the 8 files exactly as
+    /// `SummaryTemplates.fileContent` wrote them (dumped by compiling the unmodified
+    /// `BuiltinTemplates.swift` like `gen/generate.sh`). Every untouched zh file must be
+    /// recognised and re-seeded, and the en/ru files must equal what 2.0 seeds (so en/ru users
+    /// see no change). Skipped when the variable is unset.
+    #[test]
+    fn real_1_7_1_starter_files_if_provided() {
+        let Some(src) = std::env::var_os("EMBER_LEGACY_TEMPLATES").map(PathBuf::from) else { return };
+        for lang in [AppLanguage::En, AppLanguage::Ru] {
+            for b in SummaryTemplates::builtins() {
+                let v = b.variant(lang);
+                let swift = fs::read_to_string(src.join(lang.raw_value()).join(b.file)).unwrap();
+                assert_eq!(swift, SummaryTemplates::file_content(v.name, v.description, v.body), "{lang:?} {}", b.file);
+            }
+        }
+        let dir = scratch_dir();
+        let p = MemoryPrefs::new();
+        p.set_string(LocaleManager::STORAGE_KEY, "zh");
+        p.set_bool(SummaryTemplates::EVER_SEEDED_KEY, true);
+        p.set_string(SummaryTemplates::SEEDED_LANGUAGE_KEY, "zh");
+        p.set_i64(SummaryTemplates::TEMPLATES_VERSION_KEY, SummaryTemplates::TEMPLATES_VERSION);
+        for b in SummaryTemplates::builtins() {
+            fs::copy(src.join("zh").join(b.file), dir.join(b.file)).unwrap();
+        }
+        let out = run_in(&p, &dir).unwrap();
+        let all: Vec<_> = SummaryTemplates::builtins().iter().map(|b| b.file).collect();
+        assert_eq!(out.reseeded, all);
+        assert!(out.kept.is_empty());
+        for b in SummaryTemplates::builtins() {
+            assert_eq!(fs::read_to_string(dir.join(b.file)).unwrap(), fs::read_to_string(src.join("en").join(b.file)).unwrap());
+        }
         fs::remove_dir_all(&dir).unwrap();
     }
 }

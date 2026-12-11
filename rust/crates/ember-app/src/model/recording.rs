@@ -195,11 +195,7 @@ impl AppModel {
         self.start_live_loop(&id);
         self.sync_live_overlay();
         self.notify("Recording started", "Запись началась");
-        if SettingsStore::notify_on_start_on() {
-            self.show_toast(tr("toast.recReminder"), ToastTone::Warn);
-        } else {
-            self.show_toast(tr("toast.recStarted"), ToastTone::Info);
-        }
+        self.show_toast(tr("toast.recStarted"), ToastTone::Info);
     }
 
     /// Cancels the live task and its loop (`liveTask?.cancel()`); returns the task to await.

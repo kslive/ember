@@ -164,7 +164,7 @@ fn main() {
 
     // Each tab: its label, then a text only that tab shows.
     let tabs = [
-        ("settings.tab.recording", "settings2.notifyOnStart"),
+        ("settings.tab.recording", "settings2.deferred"),
         ("settings2.tab.speech", "settings2.group.speechModels"),
         ("settings.tab.summary", "settings2.autoSummary"),
         ("settings2.tab.integrations", "settings2.export"),
@@ -189,21 +189,21 @@ fn main() {
 
     assert!(w.click_text(&t("settings.tab.recording")));
     settle();
-    let title = host.frame_of_text(&t("settings2.notifyOnStart")).expect("notify-on-start row");
+    let title = host.frame_of_text(&t("settings2.deferred")).expect("deferred-processing row");
     // The row's toggle: the button right of the title on the same row.
     let toggle = host
         .button_frames()
         .into_iter()
         .filter(|b| b.min_x() > title.max_x() && b.mid_y() > title.min_y() - 30.0 && b.mid_y() < title.max_y() + 30.0)
         .min_by(|a, b| (a.mid_y() - title.mid_y()).abs().total_cmp(&(b.mid_y() - title.mid_y()).abs()))
-        .expect("notify-on-start toggle");
-    let before = SettingsStore::notify_on_start_on();
+        .expect("deferred-processing toggle");
+    let before = SettingsStore::deferred_processing_on();
     w.click(Point::new(toggle.mid_x(), toggle.mid_y()));
     settle();
-    assert_eq!(SettingsStore::notify_on_start_on(), !before, "toggle click changed ember.notifyOnStart");
+    assert_eq!(SettingsStore::deferred_processing_on(), !before, "toggle click changed ember.deferredProcessing");
     w.click(Point::new(toggle.mid_x(), toggle.mid_y()));
     settle();
-    assert_eq!(SettingsStore::notify_on_start_on(), before, "second click restored it");
+    assert_eq!(SettingsStore::deferred_processing_on(), before, "second click restored it");
     ok("settings_toggle");
 
     assert!(w.click_text(&t("nav.home")), "sidebar Home item");

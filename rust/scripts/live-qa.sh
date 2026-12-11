@@ -131,7 +131,6 @@ seed_home() {
   defaults write "$plist" ember.calendarTitles -bool false
   defaults write "$plist" ember.summaryTemplate -string standard   # S2 picks «Демо» from «Стандартный»
   defaults write "$plist" ember.deferredProcessing -bool false
-  defaults write "$plist" ember.notifyOnStart -bool false
   defaults write "$plist" ember.notifications -bool false   # S2 toggles it on and off again
   defaults write "$plist" ember.liveOverlay -bool false
   defaults write "$plist" ember.autoSummary -bool true
@@ -177,7 +176,6 @@ make_fresh_home() {  # $1 = home
   defaults delete "$SUITE" >/dev/null 2>&1 || true
   defaults write "$SUITE" ember.language -string ru
   defaults write "$SUITE" ember.calendarTitles -bool false
-  defaults write "$SUITE" ember.notifyOnStart -bool false
   defaults write "$SUITE" ember.update.autoUpdate -bool false
   defaults write "$SUITE" ember.exportFolder -string "$1/export"
 }
@@ -385,8 +383,7 @@ s2() {
   echo ";click:~Открывать при входе в систему|>;wait:1;snap:S2_login"
   # Recording (Звонки · Аудиоустройства · Подсказки во время звонка): toggles, live-notes route
   # segments, microphone popover.
-  echo ";heartbeat:check;click:Запись;until:3:assert-text:~Напоминать о записи;heartbeat:check;snap:S2_recording;dump:S2_recording"
-  toggle "~Напоминать о записи" ember.notifyOnStart true false
+  echo ";heartbeat:check;click:Запись;until:3:assert-text:~Обрабатывать после звонков;heartbeat:check;snap:S2_recording;dump:S2_recording"
   toggle "~Обрабатывать после звонков" ember.deferredProcessing true false
   echo ";click:~Конспект поверх окон|>;until:2:assert-pref:ember.liveOverlay=true;until:3:assert-text:~Облако;snap:S2_overlay_on;dump:S2_overlay_on"
   echo ";click:~Локально;until:2:assert-pref:ember.liveOverlayModel=local"

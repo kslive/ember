@@ -3,8 +3,9 @@
 //!
 //! Sizes are the Settings content area of a 920×600 (minimum) and a 1328×901 window: the window
 //! minus the 266 pt sidebar and its 1 pt divider. ru light + ru dark + en light per tab and size,
-//! fixture data from `ui::settings::preview` (`PreviewBackend::rich`), scale 2. Plus the onboarding
-//! model steps on a fresh install at the full 920×600 / 1328×901 window.
+//! fixture data from `ui::settings::preview` (`PreviewBackend::rich`), scale 2. Plus each tab's
+//! whole page (ru dark, minimum 653 wide, tall enough for no scrolling: `<tab>_full_ru_dark.png`) and the
+//! onboarding model steps on a fresh install at the full 920×600 / 1328×901 window.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -56,6 +57,18 @@ fn main() -> Result<(), String> {
                 n += 1;
             }
         }
+    }
+    // Whole pages (below-the-fold rows: export folder, previous-generation models, templates).
+    for tab in SettingsTab::ALL {
+        ember_core::prefs::standard().set_string(LocaleManager::STORAGE_KEY, AppLanguage::Ru.raw_value());
+        let deps = preview_deps(AppLanguage::Ru, ColorScheme::Dark, PreviewBackend::rich(), rich_store);
+        let (w, h) = (653.0, 3600.0);
+        let view = settings_view_with(&deps, SettingsPreview { tab: Some(tab), ..Default::default() })
+            .frame(FrameSpec::fixed(w, h).alignment(Alignment::TOP_LEADING))
+            .background(Color::hex("#0E0E10"));
+        let opts = SnapshotOptions { proposal: Some(Size::new(w, h)), scale: 2.0, color_scheme: ColorScheme::Dark, time: None };
+        snapshot(view, &opts)?.unpremultiplied().write_png(&out.join(format!("{}_full_ru_dark.png", tab_name(tab))))?;
+        n += 1;
     }
     // Onboarding model steps on a fresh install (full window: onboarding has no sidebar).
     for (step_name, step) in [("summary", OnboardingStep::Summary), ("speech", OnboardingStep::Speech)] {

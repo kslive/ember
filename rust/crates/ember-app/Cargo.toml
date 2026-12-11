@@ -92,3 +92,7 @@ harness = false
 [[test]]
 name = "settings_mcp"
 harness = false
+
+[[test]]
+name = "first_launch_ota"
+harness = false

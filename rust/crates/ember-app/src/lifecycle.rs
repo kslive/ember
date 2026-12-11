@@ -45,8 +45,8 @@ pub fn launch_with(mtm: MainThreadMarker, services: Services) -> AppContext {
         && (out.ui_language_reset || !out.reseeded.is_empty() || !out.kept.is_empty())
     {
         ember_platform::log::Logger::new("migration").notice(&format!(
-            "Chinese removed: ui→en={} reseeded={:?} kept(user-edited)={:?}",
-            out.ui_language_reset, out.reseeded, out.kept
+            "Chinese removed: ui→en={} tinyASR→auto={} reseeded={:?} kept(user-edited)={:?}",
+            out.ui_language_reset, out.tiny_asr_auto, out.reseeded, out.kept
         ));
     }
     let locale = State::new(LocaleManager::new(None));

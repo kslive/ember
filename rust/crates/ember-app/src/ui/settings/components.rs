@@ -164,20 +164,26 @@ pub(crate) fn speech_model_desc(lang: AppLanguage, m: &ember_core::models::Trans
     }
 }
 
-/// Model card description of a local summary model (Settings › Саммари and onboarding).
+/// Model card description of a local summary model (Settings › Саммари and onboarding): a short
+/// note of its own per model (`settings2.summaryModel.<id>`) + the RAM hint.
 pub(crate) fn summary_model_desc(lang: AppLanguage, m: &ember_core::models::SummaryModelSpec) -> String {
-    m.note_key.map(|k| short_text(lang, k) + " · ").unwrap_or_default() + &ram_hint(lang, m.ram_hint_gb)
+    let note = ember_core::LocalizedStrings::lookup(lang, &format!("settings2.summaryModel.{}", m.id));
+    note + " · " + &ram_hint(lang, m.ram_hint_gb)
 }
 
-/// Summary catalog groups for the pickers, the group holding the recommended model first so it is
-/// visible without scrolling (onboarding and Settings › Саммари); other groups keep catalog order.
+/// Summary model groups of both pickers (onboarding and Settings › Саммари): the new generation
+/// (Qwen3.5, GigaChat) first, then every Qwen3 as the previous generation; each by download size.
 pub(crate) fn summary_groups() -> Vec<ember_core::models::CatalogGroup<ember_core::models::SummaryModelSpec>> {
-    let mut groups = ember_core::models::SummaryCatalog::groups();
-    if let Some(i) = groups.iter().position(|g| g.models.iter().any(|m| m.badge == Some(ModelBadge::Recommended))) {
-        let recommended = groups.remove(i);
-        groups.insert(0, recommended);
-    }
-    groups
+    use ember_core::models::{CatalogGroup, SummaryCatalog};
+    let by_size = |legacy: bool| {
+        let mut models: Vec<_> = SummaryCatalog::ALL.iter().filter(|m| m.id.starts_with("qwen3:") == legacy).collect();
+        models.sort_by_key(|m| m.size_mb);
+        models
+    };
+    vec![
+        CatalogGroup { title_key: "settings2.group.newGen", models: by_size(false) },
+        CatalogGroup { title_key: "settings2.group.qwen3", models: by_size(true) },
+    ]
 }
 
 /// Short 2.0 title key of a speech catalog group.
@@ -529,4 +535,28 @@ pub(crate) fn delete_link(cx: &Ctx, pd: super::PendingModelDelete) -> View {
     .button_style(press_style(None))
     .hover_cursor()
     .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::TRAILING))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn summary_groups_new_generation_first_by_size_with_distinct_notes() {
+        let ids: Vec<Vec<&str>> = summary_groups().iter().map(|g| g.models.iter().map(|m| m.id).collect()).collect();
+        assert_eq!(ids[0], ["qwen3.5:2b", "qwen3.5:4b", "qwen3.5:9b", "gigachat3.1:10b-a1.8b"]);
+        assert_eq!(ids[1], ["qwen3:1.7b-dwq", "qwen3:1.7b", "qwen3:4b-2507", "qwen3:4b", "qwen3:8b-dwq", "qwen3:8b"]);
+        assert_eq!(ids.concat().len(), ember_core::models::SummaryCatalog::ALL.len());
+        for lang in AppLanguage::ALL_CASES {
+            let notes: Vec<String> = ember_core::models::SummaryCatalog::ALL
+                .iter()
+                .map(|m| {
+                    let key = format!("settings2.summaryModel.{}", m.id);
+                    ember_core::LocalizedStrings::get(lang, &key).unwrap_or_else(|| panic!("{key} missing")).to_string()
+                })
+                .collect();
+            let unique: std::collections::HashSet<_> = notes.iter().collect();
+            assert_eq!(unique.len(), notes.len(), "summary model notes must differ: {notes:?}");
+        }
+    }
 }

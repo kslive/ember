@@ -129,17 +129,18 @@ struct Stat {
     value: String,
     unit_key: &'static str,
     label_key: &'static str,
-    was: String,
-    /// 2.0 value / 1.7.1 value.
-    ratio: f64,
+    /// The 1.7.1 value and 2.0 / 1.7.1 ratio; `None` when 1.7.1 has no measured counterpart.
+    was: Option<(String, f64)>,
 }
 
+/// Only claims that are true: the speech model is a catalog fact (1.7.1 recommended Whisper Large
+/// V3 Turbo at 1600 MB, 2.0 recommends TinyASR at 37 MB); the meeting switch was measured on 2.0
+/// (`meeting_open_bench`), 1.7.1 never was — so it has no comparison bar.
 fn stats(cx: &Cx) -> Vec<Stat> {
     let dec = |s: &str| if cx.lang == AppLanguage::Ru { s.replace('.', ",") } else { s.to_string() };
     vec![
-        Stat { value: "28".into(), unit_key: "whatsnew2.unit.mb", label_key: "whatsnew2.stat.idle", was: "41".into(), ratio: 28.0 / 41.0 },
-        Stat { value: "~40".into(), unit_key: "whatsnew2.unit.mb", label_key: "whatsnew2.stat.hours", was: "255".into(), ratio: 40.0 / 255.0 },
-        Stat { value: dec("≤12.5"), unit_key: "whatsnew2.unit.ms", label_key: "whatsnew2.stat.switch", was: "190–270".into(), ratio: 12.5 / 270.0 },
+        Stat { value: "37".into(), unit_key: "whatsnew2.unit.mb", label_key: "whatsnew2.stat.speech", was: Some(("1600".into(), 37.0 / 1600.0)) },
+        Stat { value: dec("≤12.5"), unit_key: "whatsnew2.unit.ms", label_key: "whatsnew2.stat.switch", was: None },
     ]
 }
 
@@ -281,11 +282,23 @@ fn tile_view(t: &Tile, m: &Metrics) -> View {
     .overlay(RoundedRectangle::new(m.s(14.0)).stroke_border(EmberColor::BORDER, 1.0))
 }
 
-/// Value + unit, label, and a bar: track = 1.7.1, accent = 2.0 (shrinks into place).
+/// Value + unit, label, and — when 1.7.1 has a counterpart — a bar: track = 1.7.1, accent = 2.0
+/// (shrinks into place).
 fn stat_view(cx: &Cx, s: &Stat, m: &Metrics, delay: f64) -> View {
     let unit = cx.t(s.unit_key);
+    let head = HStack::new(views![
+        Text::new(&s.value).font(EmberType::semibold(m.s(22.0))).tracking(-0.5).foreground(EmberColor::TEXT),
+        Text::new(&unit).font(EmberType::medium(m.s(13.0))).foreground(EmberColor::TEXT2),
+        Spacer::min_length(m.s(8.0)),
+        Text::new(cx.t(s.label_key)).font(EmberType::regular(m.s(12.5))).foreground(EmberColor::TEXT2).line_limit(Some(1)),
+    ])
+    .alignment(VAlign::FirstTextBaseline)
+    .spacing(m.s(4.0));
+    let Some((was, ratio)) = s.was.clone() else {
+        return VStack::new(views![head]).alignment(HAlign::Leading).spacing(m.s(5.0)).into_view();
+    };
     let bar = GeometryReader::new({
-        let (ratio, shown, motion) = (s.ratio, cx.shown, cx.motion);
+        let (shown, motion) = (cx.shown, cx.motion);
         move |geo: &GeometryProxy| {
             let w = geo.size().width;
             let fill = (w * ratio).max(4.0);
@@ -296,7 +309,7 @@ fn stat_view(cx: &Cx, s: &Stat, m: &Metrics, delay: f64) -> View {
                     .fill(EmberColor::accent())
                     .frame(FrameSpec::fixed(fill, geo.size().height))
                     .scale_effect_anchor(scale, 1.0, UnitPoint::LEADING)
-                    // A timing curve, not a spring: the 2.0 bar shrinks up to ~20× and a spring
+                    // A timing curve, not a spring: the 2.0 bar shrinks up to ~40× and a spring
                     // of that amplitude would keep settling for seconds.
                     .animation(Animation::ease_in_out(0.8).delay(delay + 0.25), shown),
             ])
@@ -306,16 +319,9 @@ fn stat_view(cx: &Cx, s: &Stat, m: &Metrics, delay: f64) -> View {
     })
     .height(m.s(5.0));
     VStack::new(views![
-        HStack::new(views![
-            Text::new(&s.value).font(EmberType::semibold(m.s(22.0))).tracking(-0.5).foreground(EmberColor::TEXT),
-            Text::new(&unit).font(EmberType::medium(m.s(13.0))).foreground(EmberColor::TEXT2),
-            Spacer::min_length(m.s(8.0)),
-            Text::new(cx.t(s.label_key)).font(EmberType::regular(m.s(12.5))).foreground(EmberColor::TEXT2).line_limit(Some(1)),
-        ])
-        .alignment(VAlign::FirstTextBaseline)
-        .spacing(m.s(4.0)),
+        head,
         bar,
-        Text::new(format!("1.7.1 · {} {unit}", s.was)).font(EmberType::mono(m.s(10.5))).foreground(EmberColor::TEXT3),
+        Text::new(format!("1.7.1 · {was} {unit}")).font(EmberType::mono(m.s(10.5))).foreground(EmberColor::TEXT3),
     ])
     .alignment(HAlign::Leading)
     .spacing(m.s(5.0))

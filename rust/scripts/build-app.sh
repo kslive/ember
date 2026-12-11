@@ -6,8 +6,9 @@
 # dev  (default) → dist/dev/Ember RS.app (com.kslff.ember.rs) — runs side by side with the installed
 #                  Ember 1.7.1 and never touches its data (docs/rust-port/PLAN.md §5).
 #                  --install copies it to ~/Applications/Ember RS.app.
-# prod           → dist/prod/Ember.app (com.kslff.ember) + Ember-<v>.zip + .sha256 laid out exactly like
-#                  the OTA assets of 1.3.0–1.7.1 (PLAN.md §4). Never installed, never published by this script.
+# prod           → dist/prod/Ember.app (com.kslff.ember); with --universal also Ember-<v>.zip + .sha256 +
+#                  Ember_<v>_aarch64.dmg laid out exactly like the 1.3.0–1.7.1 release assets (PLAN.md §4).
+#                  Never installed, never published by this script.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."                       # → rust/
@@ -42,15 +43,21 @@ TARGETS=(aarch64-apple-darwin)
 [ "$UNIVERSAL" = 1 ] && TARGETS+=(x86_64-apple-darwin)
 PROFILE_ARGS=(); [ "$PROFILE" = release ] && PROFILE_ARGS=(--release)
 
-# Prebuilt native inputs (idempotent): Ember's sherpa-onnx libs and the static MLX 0.31.1 build.
+# Prebuilt native inputs (idempotent): Ember's sherpa-onnx libs (already arm64+x86_64) and the static
+# MLX 0.31.1 build, one install per arch (--universal adds the x86_64 slice, Metal backend included,
+# like the x86_64 slice of Ember 1.7.1's Cmlx.framework).
 # App bundles link the `--app` MLX install: it has no baked-in build-machine metallib path, so a
 # missing Contents/Resources/mlx.metallib fails at run time here exactly as on a user's Mac.
 crates/ember-asr/scripts/prepare-sherpa-libs.sh
 scripts/build-mlx.sh --app
-export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app"
+[ "$UNIVERSAL" = 1 ] && scripts/build-mlx.sh --app --x86_64
 
 BINS=(); MCP_BINS=()
 for T in "${TARGETS[@]}"; do
+  case "$T" in
+    x86_64-*) export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app-x86_64" ;;
+    *)        export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app" ;;
+  esac
   rustup target add "$T" >/dev/null
   cargo build -p ember-app --bin ember "${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
   # MCP server for AI agents (Settings → Integrations); same flavor features as the app.
@@ -149,11 +156,22 @@ codesign --verify --strict "$APP/Contents/MacOS/ember-mcp"
 echo "🔏 signed with: $([ "$SIGN_ID" = - ] && echo ad-hoc || echo "$SIGN_ID")"
 echo "✅ $APP  ($VERSION build $BUILD, $FLAVOR, $(lipo -archs "$APP/Contents/MacOS/$NAME"); ember-mcp $(lipo -archs "$APP/Contents/MacOS/ember-mcp"))"
 
-if [ "$FLAVOR" = prod ]; then
+# Release assets exactly like native/scripts/package.sh (1.3.0–1.7.1): OTA feed zip + sha256 sidecar
+# (64 lowercase hex + \n) and the manual-install DMG. Only from a universal build: 1.7.1 is universal,
+# and an arm64-only zip would swap an Intel user's working app for one that cannot launch (the old
+# client has no rollback once the swap succeeded).
+if [ "$FLAVOR" = prod ] && [ "$UNIVERSAL" = 0 ]; then
+  echo "⚠️  prod without --universal: no release zip/DMG (re-run with --universal)" >&2
+elif [ "$FLAVOR" = prod ]; then
   ZIP="Ember-$VERSION.zip"
   ( cd "$DIST" && rm -f "$ZIP" "$ZIP.sha256" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$ZIP" )
   shasum -a 256 "$DIST/$ZIP" | awk '{print $1}' > "$DIST/$ZIP.sha256"
   echo "📦 $DIST/$ZIP  sha256=$(cat "$DIST/$ZIP.sha256")  (not published)"
+  DMG="$DIST/${NAME}_${VERSION}_aarch64.dmg"   # 1.x asset name (README links), although universal
+  STAGE="$(mktemp -d)"; ditto "$APP" "$STAGE/$NAME.app"; ln -s /Applications "$STAGE/Applications"
+  hdiutil create -volname "$NAME $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+  rm -rf "$STAGE"
+  echo "💿 $DMG"
 fi
 
 if [ "$INSTALL" = 1 ]; then

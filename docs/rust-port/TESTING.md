@@ -103,9 +103,46 @@ S5-real запускается отдельно и последним (`--scenar
 
 ## Выпуск через OTA (позже, по команде — сейчас не делаем)
 
-Полный контракт — `PLAN.md` §4 и `specs/08-persistence-settings-ota.md` §8. Порядок:
+Полный контракт — `PLAN.md` §4 и `specs/08-persistence-settings-ota.md` §8. Пользователи 1.3–1.7.1 обновляются своим Swift-движком: берут первый `.zip` и первый `.sha256` у самого нового релиза (не pre-release), распаковывают `ditto -x -k`, на выходе копируют `.app` на место своего и открывают через `open`. Подпись, bundle id и архитектуры старый клиент не проверяет, поэтому их проверяем мы.
 
-1. Выбрать версию больше 1.7.1, поднять `version` и `build` в `rust/Cargo.toml`.
-2. Universal-сборка, как у 1.7.1: добавить x86_64-варианты статических MLX и sherpa-onnx, затем `build-app.sh --flavor prod --universal`. Скрипт кладёт `Ember-<v>.zip` и `.sha256` в `rust/dist/prod`.
-3. Репетиция OTA: Ember 1.7.1 в изолированном домашнем каталоге с подставной лентой обновляется до Rust-сборки. Проверяются запуск, данные, What's New и следующее обновление Rust → Rust.
-4. Публикация: тег `v<версия>`, не pre-release; первым и единственным `.zip` — приложение, первым `.sha256` — его хэш; `SHA256:` после `---` в описании. Ассет `ember-tinyasr-macos-arm64` из v1.7.1 не трогать.
+**1. Сборка** — только из чистого коммита, не из рабочей копии с чужими правками:
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+git -C ~/ember-rs worktree add --detach ~/ember-rs-lab/release/src <коммит>
+cd ~/ember-rs-lab/release/src/rust
+EMBER_MLX_DOWNLOADS=~/ember-rs/rust/vendor/build/downloads EMBER_DIST_DIR=~/ember-rs-lab/release/dist \
+  scripts/build-app.sh --flavor prod --universal
+```
+В `rust/Cargo.toml`: `version` = тег (2.0.0), `build` > 18. В `~/ember-rs-lab/release/dist` появятся `Ember.app`, `Ember-<v>.zip`, `Ember-<v>.zip.sha256`, `Ember_<v>_aarch64.dmg`. Без `--universal` zip и DMG не создаются. Собранный `Ember.app` не открывать: это prod, он работает с настоящими данными Ember.
+
+**2. Проверка артефактов** (в `dist`):
+```sh
+for b in Ember ember-mcp; do lipo -archs Ember.app/Contents/MacOS/$b; done   # оба: x86_64 arm64
+plutil -p Ember.app/Contents/Info.plist        # com.kslff.ember, Ember, <v>, build > 18, LSMinimumSystemVersion 14.4
+codesign --verify --deep --strict Ember.app    # ad-hoc, без entitlements — как 1.7.1
+shasum -a 256 Ember-<v>.zip; cat Ember-<v>.zip.sha256   # совпадают; в файле 64 символа и перевод строки
+cd ~/ember-rs/rust && EMBER_OTA_ZIP=~/ember-rs-lab/release/dist/Ember-<v>.zip \
+  cargo test -p ember-updater --features ember-platform/prod --test e2e real_release_zip
+```
+Тест поднимает подставную ленту в форме релиза 1.7.1 и обновляет «1.7.1» в песочнице настоящим zip: скачивание, проверка хэша, распаковка, подмена после выхода и перезапуск через фальшивый `open`. Потом сверяет бандл с zip байт в байт.
+
+**3. Репетиция** (по желанию): Ember 1.7.1 в изолированном домашнем каталоге с подставной лентой обновляется до этой сборки. Проверяются запуск, данные, What's New и следующее обновление Rust → Rust.
+
+**4. Публикация:**
+```sh
+cd ~/ember-rs-lab/release/dist
+gh release create v<v> -R kslive/ember -t "Ember <v>" -F notes.md \
+  Ember-<v>.zip Ember-<v>.zip.sha256 Ember_<v>_aarch64.dmg
+```
+Релиз не pre-release и не черновик. Других `*.zip` и `*.sha256` в релизе быть не должно. `notes.md`: разделы `## 🇬🇧 English — Ember <v>` и `## 🇷🇺 Русский — Ember <v>`, в конце строка `---` и `SHA256: <хэш>`. Релиз v1.7.1 и его ассет `ember-tinyasr-macos-arm64` не трогать: TinyASR скачивается оттуда. В README заменить `Ember_1.7.1_aarch64.dmg` на новое имя (`README.md`, `README.ru.md`, `README.zh.md`).
+
+**5. Проверка после публикации:**
+```sh
+curl -s 'https://api.github.com/repos/kslive/ember/releases?per_page=20' | jq '.[0] | {tag_name, prerelease, draft, assets: [.assets[].name]}'
+curl -sL https://github.com/kslive/ember/releases/download/v<v>/Ember-<v>.zip | shasum -a 256       # = хэш из .sha256
+curl -sL https://github.com/kslive/ember/releases/download/v<v>/Ember-<v>.zip.sha256
+curl -sIL https://github.com/kslive/ember/releases/download/v1.7.1/ember-tinyasr-macos-arm64 | grep -m1 '^HTTP/2 302'
+```
+На Mac с Ember 1.7.1: «Настройки → Обновления → Проверить» (или перезапуск) → плашка с новой версией → «Перезапустить». После перезапуска: версия <v>, встречи и настройки на месте, один раз показан экран «Ember 2.0», нет `/Applications/Ember.app.bak`, `.new` и `~/Library/Application Support/Ember/PendingUpdate`. macOS заново спросит доступ к микрофону, звуку системы и календарю: подпись ad-hoc, так было при каждом обновлении 1.x.
+
+**Откат.** Если сборка сломана, сразу удалить релиз или пометить его pre-release: остальные клиенты 1.7.1 перестанут его видеть. Кто уже скачал обновление, получит его при выходе из приложения. Вернуться на 1.7.1 можно только вручную, через DMG 1.7.1.

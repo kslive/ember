@@ -26,7 +26,7 @@ run = pathlib.Path(args.run)
 
 OWNERS = [  # step verb / scenario hints → owning agent for the residual list
     (re.compile(r"resize|assert-root|assert-no-animations|assert-hit|heartbeat|watch-pixels"), "EngineFix"),
-    (re.compile(r"ember\.(theme|accent|language|notifications|calendarTitles|notifyOnStart|deferredProcessing|liveOverlay|summaryTemplate|autoSummary|update|tinyASRLanguage|micDevice)"), "Settings"),
+    (re.compile(r"ember\.(theme|accent|language|notifications|calendarTitles|deferredProcessing|liveOverlay|summaryTemplate|autoSummary|update|tinyASRLanguage|micDevice)"), "Settings"),
     (re.compile(r"assert-overlay|LIVE"), "Shell"),
     (re.compile(r"assert-editor-ready|саммари\|>|1-на-1"), "Meeting"),
     (re.compile(r"record|assert-state|watch-text|Идёт запись|чтобы начать"), "Shell"),

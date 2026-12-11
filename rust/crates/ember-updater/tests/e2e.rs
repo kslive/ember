@@ -620,3 +620,130 @@ fn stage_rejects_zip_without_app_and_bad_zip() {
     f.read_to_end(&mut b).unwrap();
     assert!(!b.is_empty());
 }
+
+// ---------- the real release artifact ----------
+
+fn plist_value(app: &Path, key: &str) -> String {
+    let out = Command::new("/usr/bin/plutil")
+        .args(["-extract", key, "raw", "-o", "-"])
+        .arg(app.join("Contents/Info.plist"))
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn archs(bin: &Path) -> String {
+    let out = Command::new("/usr/bin/lipo").arg("-archs").arg(bin).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Release gate (docs/rust-port/TESTING.md «Выпуск через OTA»): the REAL `Ember-<v>.zip` +
+/// `.zip.sha256` from `scripts/build-app.sh --flavor prod --universal`, served by a local feed shaped
+/// like the 1.7.1 release (asset order zip, sha256, tinyasr binary, dmg, tar.gz; trilingual body with a
+/// `SHA256:` footer), updates a 1.7.1 bundle in a sandbox "Applications" dir: download → verify →
+/// stage → quit-time swap → relaunch through a fake opener (nothing is launched). Skipped unless
+/// `EMBER_OTA_ZIP=<path to Ember-<v>.zip>` is set.
+#[test]
+fn real_release_zip_updates_a_1_7_1_bundle() {
+    let Some(zip) = std::env::var_os("EMBER_OTA_ZIP").map(PathBuf::from) else {
+        eprintln!("skipped: set EMBER_OTA_ZIP=<dist>/Ember-<v>.zip");
+        return;
+    };
+    let name = zip.file_name().unwrap().to_string_lossy().into_owned();
+    let version = name.strip_prefix("Ember-").and_then(|n| n.strip_suffix(".zip")).expect("Ember-<v>.zip").to_string();
+    let sidecar = std::fs::read(format!("{}.sha256", zip.display())).expect("<zip>.sha256 next to the zip");
+    let sha = sha256_hex_of_file(&zip).unwrap();
+    assert_eq!(sidecar, format!("{sha}\n").into_bytes(), "sidecar = 64 lowercase hex + \\n, like 1.7.1");
+    assert!(ember_updater::UpdateLogic::is_newer(&version, "1.7.1"), "v{version} must be newer than 1.7.1");
+
+    let dir = sandbox("realzip");
+    let (base, routes) = serve();
+    let bundle = make_app(&dir.join("Applications"), "1.7.1");
+    let zip_bytes = std::fs::read(&zip).unwrap();
+    let asset = |n: &str, size: usize| format!(r#"{{"name":"{n}","browser_download_url":"{base}/dl/{n}","size":{size}}}"#);
+    let assets = [
+        asset(&name, zip_bytes.len()),
+        asset(&format!("{name}.sha256"), sidecar.len()),
+        asset("ember-tinyasr-macos-arm64", 1_957_440),
+        asset(&format!("Ember_{version}_aarch64.dmg"), 1),
+        asset("tinyasr-cli-source.tar.gz", 1),
+    ];
+    let body = serde_json::to_string(&format!(
+        "## 🇬🇧 English — Ember {version}\n\n- new\n\n## 🇷🇺 Русский — Ember {version}\n\n- новое\n\n---\nSHA256: {sha}"
+    ))
+    .unwrap();
+    let feed = format!(
+        r#"[{{"tag_name":"v{version}","body":{body},"prerelease":false,"published_at":"2026-12-12T10:00:00Z","assets":[{a}]}},
+           {{"tag_name":"v1.7.1","body":"SHA256: {old}","prerelease":false,"published_at":"2026-12-06T17:59:16Z","assets":[{{"name":"Ember-1.7.1.zip","browser_download_url":"{base}/old","size":1}}]}}]"#,
+        a = assets.join(","),
+        old = "5c680852bf64836a0e0ff955d7bd8ca60f55d671694deea6b27127928ae4752b",
+    );
+    {
+        let mut r = routes.lock().unwrap();
+        r.insert("/repos/kslive/ember/releases?per_page=20".into(), (200, feed.into_bytes()));
+        r.insert(format!("/dl/{name}"), (200, zip_bytes));
+        r.insert(format!("/dl/{name}.sha256"), (200, sidecar));
+    }
+    let (opener, opened) = fake_opener(&dir);
+    let mut fake = fake_app_process();
+    let host = TestHost::new(&bundle, "1.7.1", fake.id(), &opener);
+    host.set_bool(keys::ONBOARDED, true);
+    host.set_string(keys::LAST_ANNOUNCED, "1.7.1");
+    let staging = dir.join("AS/PendingUpdate");
+    let feed_url = format!("{base}/repos/kslive/ember/releases?per_page=20");
+    let svc = UpdaterService::new(
+        host.clone(),
+        UpdateEngine::with_feed(feed_url.clone(), &staging),
+        UpdaterTimings { background_interval: Duration::from_secs(1800), cold_launch_delay: Duration::from_millis(50) },
+        Arc::new(|_| {}),
+    );
+
+    // auto mode (default): silent download + sha256 verify + stage
+    assert!(wait_until(Duration::from_secs(120), || matches!(svc.phase(), UpdaterPhase::ReadyToInstall(_))), "{:?}", svc.phase());
+    let staged = staging.join("Ember.app");
+    assert_eq!(host.string(keys::PENDING_PATH).as_deref(), Some(staged.to_str().unwrap()), "single top-level Ember.app");
+    assert_eq!(host.string(keys::PENDING_VERSION).as_deref(), Some(version.as_str()));
+
+    // quit-time swap + relaunch (fake opener records the path, launches nothing)
+    svc.restart();
+    fake.kill().unwrap();
+    fake.wait().unwrap();
+    assert!(wait_until(Duration::from_secs(120), || opened.exists()), "relaunch observed");
+    assert_eq!(std::fs::read_to_string(&opened).unwrap().trim(), bundle.to_str().unwrap());
+    assert!(!dir.join("Applications/Ember.app.bak").exists() && !dir.join("Applications/Ember.app.new").exists());
+    assert!(wait_until(Duration::from_secs(10), || !staging.exists()), "PendingUpdate removed");
+
+    // the swapped bundle is the release bundle, intact
+    assert_eq!(plist_value(&bundle, "CFBundleIdentifier"), "com.kslff.ember");
+    assert_eq!(plist_value(&bundle, "CFBundleExecutable"), "Ember");
+    assert_eq!(plist_value(&bundle, "CFBundleShortVersionString"), version, "= tag (pending cleanup)");
+    assert!(plist_value(&bundle, "CFBundleVersion").parse::<u32>().unwrap() > 18);
+    assert_eq!(plist_value(&bundle, "LSMinimumSystemVersion"), "14.4");
+    for bin in ["Contents/MacOS/Ember", "Contents/MacOS/ember-mcp"] {
+        assert_eq!(archs(&bundle.join(bin)), "x86_64 arm64", "{bin} universal like 1.7.1");
+    }
+    let verify = Command::new("/usr/bin/codesign").args(["--verify", "--deep", "--strict"]).arg(&bundle).output().unwrap();
+    assert!(verify.status.success(), "codesign: {}", String::from_utf8_lossy(&verify.stderr));
+    let reference = dir.join("reference");
+    assert!(Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(&zip).arg(&reference).status().unwrap().success());
+    let diff = Command::new("/usr/bin/diff").arg("-r").arg(reference.join("Ember.app")).arg(&bundle).output().unwrap();
+    assert!(diff.status.success(), "swapped bundle != zip content: {}", String::from_utf8_lossy(&diff.stdout));
+
+    // next launch = the new version: pending keys cleared, no re-offer of the same release
+    drop(svc);
+    let host2 = TestHost::new(&bundle, &version, 0, Path::new("/usr/bin/false"));
+    host2.set_string(keys::PENDING_VERSION, &version);
+    host2.set_string(keys::PENDING_PATH, staged.to_str().unwrap());
+    let svc2 = UpdaterService::new(host2.clone(), UpdateEngine::with_feed(feed_url, &staging), UpdaterTimings::default(), Arc::new(|_| {}));
+    assert!(host2.string(keys::PENDING_VERSION).is_none() && host2.string(keys::PENDING_PATH).is_none());
+    svc2.check_now();
+    assert!(wait_until(Duration::from_secs(10), || matches!(svc2.phase(), UpdaterPhase::UpToDate(_))), "{:?}", svc2.phase());
+    drop(svc2);
+
+    // a real prod bundle now sits in the sandbox: unregister it from LaunchServices, remove it
+    let _ = Command::new("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister")
+        .arg("-u")
+        .arg(&bundle)
+        .status();
+    let _ = std::fs::remove_dir_all(&dir);
+}

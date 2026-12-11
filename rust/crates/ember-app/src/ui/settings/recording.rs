@@ -1,4 +1,4 @@
-//! Recording tab (Ember 2.0): calls (reminder, deferred processing), audio devices, live notes.
+//! Recording tab (Ember 2.0): calls (deferred processing), audio devices, live notes.
 
 use ember_core::models::{ModelDownloadState, SummaryCatalog};
 use ember_core::live_context_ids as live;
@@ -11,14 +11,12 @@ pub(crate) fn recording_tab(cx: &Ctx) -> Vec<View> {
     let auto_summary = cx.deps.settings.with(|s| s.auto_summary());
     let (mic_uid, sys_uid) = cx.deps.settings.with(|s| (s.preferred_mic_uid().to_string(), s.preferred_system_uid().to_string()));
     let (mic_set, sys_set) = (cx.deps.settings.clone(), cx.deps.settings.clone());
-    let notify = store_bool(cx, |s| s.notify_on_start(), |s, v| s.set_notify_on_start(v));
     let deferred = store_bool(cx, |s| s.deferred_processing(), |s, v| s.set_deferred_processing(v));
     let deferred_desc = cx.t(if auto_summary { "settings2.deferred.desc" } else { "settings2.deferred.needsAuto" });
     views![
         section(
             &cx.t("settings2.group.calls"),
             views![
-                row(&cx.t("settings2.notifyOnStart"), Some(&cx.t("settings2.notifyOnStart.desc")), ember_toggle(notify)),
                 row(&cx.t("settings2.deferred"), Some(&deferred_desc), ember_toggle(deferred).disabled(!auto_summary))
                     .opacity(if auto_summary { 1.0 } else { 0.5 }),
             ],

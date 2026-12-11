@@ -794,7 +794,7 @@ fn offscreen(t: &Targets, arg: &str) -> StepResult {
                 return Err("already offscreen".into());
             }
             let hidden = app().isHidden();
-            ember_app::qa_park::park(&w)?;
+            ember_app::qa_park::park(w)?;
             OFFSCREEN.set(Some(hidden));
             if hidden {
                 app().unhideWithoutActivation();
@@ -802,7 +802,7 @@ fn offscreen(t: &Targets, arg: &str) -> StepResult {
             w.orderBack(None);
             let num = w.windowNumber();
             if let Some(ws) = ember_app::qa_park::ws_window(num).filter(|ws| ws.on_a_display()) {
-                let _ = ember_app::qa_park::unpark(&w);
+                let _ = ember_app::qa_park::unpark(w);
                 OFFSCREEN.set(None);
                 if hidden {
                     app().hide(None);
@@ -822,7 +822,7 @@ fn offscreen(t: &Targets, arg: &str) -> StepResult {
         }
         "off" => {
             let hidden = OFFSCREEN.take().ok_or("not offscreen")?;
-            ember_app::qa_park::unpark(&w)?;
+            ember_app::qa_park::unpark(w)?;
             if hidden {
                 app().hide(None);
             }
@@ -1775,7 +1775,7 @@ impl BeatWatch {
         use std::sync::atomic::Ordering::Relaxed;
         while !self.stop.load(Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
-            let open = self.base.elapsed().as_nanos() as u64 - self.last_ns.load(Relaxed);
+            let open = (self.base.elapsed().as_nanos() as u64).saturating_sub(self.last_ns.load(Relaxed));
             let beat = self.beat.load(Relaxed);
             if open < SAMPLE_MS * 1_000_000 || self.sampled_beat.load(Relaxed) == beat || self.samples.load(Relaxed) >= MAX_SAMPLES {
                 continue;
@@ -1877,7 +1877,7 @@ fn heartbeat(arg: &str) -> StepResult {
                 base: now,
                 last_ns: Default::default(),
                 beat: Default::default(),
-                sampled_beat: Default::default(),
+                sampled_beat: u64::MAX.into(),
                 samples: Default::default(),
                 report: Default::default(),
                 stop: Default::default(),

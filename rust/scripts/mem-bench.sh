@@ -223,7 +223,6 @@ prepare_home() {   # $1 = home
     defaults write "$d" ember.summaryModel -string "qwen3:4b-2507"
     defaults write "$d" ember.deferredProcessing -bool false
     defaults write "$d" ember.liveOverlay -bool false
-    defaults write "$d" ember.notifyOnStart -bool false
     defaults write "$d" ember.launchAtLoginDefaulted -bool true
     defaults write "$d" ember.purgedDemo -bool true
     defaults write "$d" ember.exportFolder -string "$home/export"

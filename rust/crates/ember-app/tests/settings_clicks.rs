@@ -106,9 +106,9 @@ fn toggles() {
     assert!(!deps.settings.with(|s| s.notifications_enabled()), "notifications toggle did not flip");
 
     let (host, w) = window(&deps, SettingsTab::Recording);
-    let p = toggle_of(&host, "Напоминать о записи");
-    click(&host, &w, p, "notify-on-start toggle");
-    assert!(!deps.settings.with(|s| s.notify_on_start()), "notify-on-start toggle did not flip");
+    let p = toggle_of(&host, "Обрабатывать после звонков");
+    click(&host, &w, p, "deferred-processing toggle");
+    assert!(deps.settings.with(|s| s.deferred_processing()), "deferred-processing toggle did not flip");
 }
 
 /// Microphone / system-audio device fields (Recording) and the default-template field (Summary):
@@ -177,7 +177,7 @@ fn tab_switching() {
     let (host, w) = window(&deps, SettingsTab::General);
     let t = |k: &str| ember_core::LocalizedStrings::lookup(AppLanguage::Ru, k);
     for (tab, marker) in [
-        ("settings.tab.recording", "settings2.notifyOnStart"),
+        ("settings.tab.recording", "settings2.deferred"),
         ("settings2.tab.speech", "settings2.group.speechModels"),
         ("settings.tab.summary", "settings2.autoSummary"),
         ("settings2.tab.integrations", "settings2.export"),

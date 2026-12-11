@@ -181,7 +181,6 @@ pub fn preview_deps(lang: AppLanguage, scheme: ColorScheme, fx: PreviewBackend, 
     s.set_tiny_asr_language(ember_core::TinyASRLanguage::Interface);
     s.set_auto_summary(true);
     s.set_notifications_enabled(true);
-    s.set_notify_on_start(true);
     s.set_deferred_processing(false);
     s.set_calendar_titles_enabled(false);
     s.set_live_overlay(false);
