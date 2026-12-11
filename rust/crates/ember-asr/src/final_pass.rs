@@ -33,6 +33,11 @@ pub fn transcribe_channel(
         leading_silence(samples, SILENCE_PEAK, 1600)
     };
     let base = lead as f64 / 16000.0;
+    crate::diag::log().notice(&format!(
+        "final pass {source:?}: {:.1}s peak={:.4} lead={lead} engine={engine:?}",
+        samples.len() as f64 / 16000.0,
+        peak(samples)
+    ));
     service
         .transcribe_samples(&samples[lead..], meeting_id, Some(language), false, true)
         .into_iter()

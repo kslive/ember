@@ -116,7 +116,7 @@ fn card(m: &Model) -> View {
 | `.equatable()` | `.equatable(hash)` (skip re-layout of the subtree while `hash` is unchanged — optional optimisation) |
 | `.transition(.opacity.combined(with: .scale(scale: 0.97)))` | `.transition(Transition::opacity().combined(Transition::scale(0.97)))` |
 | `.transition(.move(edge: .bottom))`, `.offset(x:)`, `.scale(scale:anchor:)`, `.asymmetric(insertion:removal:)` | `Transition::move_edge(Edge::Bottom)`, `Transition::offset(x, 0.0)`, `Transition::scale_anchor(s, anchor)`, `Transition::asymmetric(ins, rem)` |
-| `.contentTransition(.opacity)` | `.content_transition_opacity()` (text changes under an animation cross-fade) |
+| `.contentTransition(.opacity)` | `.content_transition_opacity()` (text content changes under an animation cross-fade — also the default; a re-layout of the same text never does) |
 | `.animation(.spring(response: .32, dampingFraction: .7), value: v)` | `.animation(Animation::spring(0.32, 0.7), &v)` |
 | `withAnimation(.easeInOut(duration: .3)) { … }` | `with_animation(Animation::ease_in_out(0.3), \|\| { … })` |
 | `.linear / .easeIn / .easeOut / .easeInOut(duration:)`, `.default` | `Animation::linear(d) / ease_in(d) / ease_out(d) / ease_in_out(d)`, `Animation::default()` |
@@ -153,7 +153,7 @@ fn card(m: &Model) -> View {
 | `NSOpenPanel().runModal()` | `open_panel(&OpenPanelOptions::folder(prompt)) -> Option<Vec<PathBuf>>` |
 | `.preferredColorScheme(.dark)` / `@Environment(\.colorScheme)` | `app::set_appearance(Some(ColorScheme::Dark))`, `window.set_appearance(..)` / `env_reader(\|env\| env.color_scheme())` |
 | `.ignoresSafeArea()` | `.ignores_safe_area()` (hosts have no safe-area insets except a titled window's titlebar; `fullSizeContentView` windows already lay out under it) |
-| `.accessibilityHidden(true)`, `.accessibilityLabel(..)` | `.accessibility_hidden(true)`, `.accessibility_label(..)` |
+| `.accessibilityHidden(true)`, `.accessibilityLabel(..)` | `.accessibility_hidden(true)`, `.accessibility_label(..)` (bridged to NSAccessibility, §6 Hosts) |
 | `Window("Ember", id: "main")` + `.windowStyle(.hiddenTitleBar)` | `MainWindow::new(&WindowConfig::main_hidden_titlebar("Ember", size, min), &host.ns_view())` (§7) |
 | `NSPanel` overlay (`LiveOverlay.swift`) | `OverlayPanel::new(&host.ns_view())` + `.follow_host(&host)` (§7) |
 | `MenuBarExtra { … } label: { Image(systemName:) }` | `StatusItem::new()` + `.set_symbol("waveform")` + `.set_menu(\|\| vec![MenuItem..])` |
@@ -252,7 +252,7 @@ Interaction: `on_tap`, `on_tap_count`, `on_hover`, `gesture(DragGesture)`, `cont
 `content_shape`, `allows_hit_testing`, `disabled`, `button_style`, `keyboard_shortcut`,
 `keyboard_shortcut_cancel`, `keyboard_shortcut_default`, `focused`, `on_submit`, `on_key_press`,
 `popover`, `cursor(Cursor)` (cursor while hovered, balanced push/pop), `accessibility_hidden`,
-`accessibility_label`.
+`accessibility_label` (see Hosts → Accessibility).
 
 Lifecycle: `on_appear`, `on_disappear`, `on_change`, `task`, `on_geometry_change`, `apply(|v| v)` (custom
 `ViewModifier` equivalent), `environment(|env| …)` (e.g. force `color_scheme`).
@@ -310,6 +310,9 @@ h.set_color_scheme(Option<ColorScheme>)           // .preferredColorScheme; None
 h.on_ideal_size(|size, animation| ..)             // root ideal size changes (overlay panel sizing)
 h.set_movable_by_background(bool)                 // drags on non-interactive content move the window
 h.frame_of_id(id) -> Option<Rect>   h.ideal_size()   h.render_now()   h.close()
+h.frame_of_text("Settings") -> Option<Rect>   h.frames_of_text(s) -> Vec<Rect>   h.button_frames() -> Vec<Rect>   // UI-test probes (paint order)
+h.texts() -> Vec<(String, Rect)>   h.root_frame() -> Option<Rect>   h.hit_target_at(p) -> Option<String>   h.context_menu_at(p) -> Option<Retained<NSMenu>>   // dev live-QA probes ("native:<class>"/"button"/"tap"/None; the context menu is built, never shown)
+// probes: host view coordinates; scroll documents at their current scroll offset; hit_target_at resolves into scroll documents
 ```
 The host view does hit testing (topmost content; gestures from the hit leaf's ancestors), hover
 (`.on_hover`, `.cursor`, balanced push/pop), drags (`DragGesture` min distance 10), button press
@@ -317,7 +320,59 @@ state, `.context_menu` (right/ctrl click), `.help` tooltips, `.keyboard_shortcut
 while the host window is key), `.popover` (`NSPopover` with its own `Host`), text selection +
 ⌘C for `.text_selection(true)`, and appearance changes (re-render).
 
+Accessibility (`accessibility.rs`, SwiftUI `NSHostingView` parity, measured — PORTING_NOTES.md
+"Accessibility"): the host view's `accessibilityChildren` are `NSAccessibilityElement`s for the
+layer-drawn content interleaved with the native subviews (which speak for themselves; a
+`ScrollView`'s document host repeats this inside its `AXScrollArea`). `Text` → `AXStaticText`
+(value = displayed string), `Button` → one `AXButton` (label = its texts joined with ", ", else its
+images' labels; `AXPress` runs the click action; disabled → `AXEnabled` NO), `Image` → `AXImage`
+(NSImage/SF Symbol accessibility description); shapes, colours, canvases and stacks are not elements;
+`.opacity(0)`/`.hidden()`/`.accessibility_hidden(true)` remove a subtree; `.accessibility_label`
+overrides the label (a `Text`'s value; outermost wins; on a container it labels every element);
+`.help` → `AXHelp`. Order = SwiftUI's geometric sort; frames in screen coordinates, computed on
+query. Elements are built when a client first asks, then refreshed every render keeping their
+identity per node key (VoiceOver focus survives updates) with `LayoutChanged` / `ValueChanged` /
+`TitleChanged` / `UIElementDestroyed` notifications. `.accessibilityElement(children:)` is not
+ported (Ember's Swift does not use it).
+
+Re-entrancy: AppKit calls back into the host at any time — `hitTest:` from the cursor update in a
+`CATransaction` commit's display-cycle flush, from view mounting, first-responder changes. Hit
+testing reads a snapshot of the last completed reconcile (tree + culled rows), never the
+reconciler; a render's transaction is committed only after every host borrow is released; no
+`RefCell` borrow is held across an AppKit call or a user callback (actions, gestures, hover,
+shortcuts, lifecycle, timers). Callbacks may set state, animate and call `render_now()`.
+Scheduling never drops a request: `invalidate()` always queues one flush (common run-loop modes,
+the run loop woken — live resize, menu/mouse tracking included); a flush may nest (a host render
+spinning a nested run loop), and a host asked to render while it is already rendering renders
+again right after. Size changes (`setFrameSize:`, live resize) lay out and commit synchronously.
+Hover exits of vanished views and lifecycle callbacks run after the render.
+
+Panics: every AppKit entry point (`define_class!` methods, blocks, timers, key monitors, the render
+flush, per-host renders, after-render callbacks) runs its Rust body through
+`ember_ui::guard::contain(site, f) -> Option<R>`: a panic is logged and the entry point returns its
+fallback instead of unwinding into Objective-C (abort). `guard::is_containing()` tells an app panic
+hook to log and return; `guard::contained_panics()` counts them (tests).
+
 Timers: `Timer::once(delay, f)`, `Timer::repeating(interval, f)` → handle (invalidated on drop).
+
+UI tests (`ember_ui::testing`): `TestWindow::new(&host, size)` hosts a `Host` in an offscreen,
+never-shown borderless window (activation policy `Prohibited`); `w.click(point)`,
+`w.click_text("Settings")`, `w.mouse(NSEventType, point)` deliver synthesized `NSEvent`s through
+`hitTest:` → `mouseDown:`/`mouseUp:` like `NSWindow.sendEvent:` (which drops mouse events for
+windows not on screen); left button and moves only, and only onto ember-ui host views — right
+clicks and clicks on native menu controls are refused (they would start a real, keyboard-grabbing
+menu session). `w.set_key_for_test(bool)` makes `isKeyWindow` answer `true`/`false` and posts the
+key notifications without activating anything (focus tests). `w.pump(seconds)` runs the main run
+loop. Needs the main thread (`harness = false` test targets).
+
+Focus: `.focused = true` moves first responder only inside the key window (never pulls focus from
+another app); a pending request applies when the window becomes key (hosts re-render on
+`NSWindowDidBecomeKeyNotification`). Resigning works in any window.
+
+Render timing: `ember_ui::host::record_render_stats(true)` + `take_render_stats()` →
+`RenderStats { build, layout, reconcile, commit, finish, accessibility, total, animated }` per host
+render; `EMBER_UI_TRACE_RENDER=1` prints one line per render to stderr. Benchmark:
+`cargo run --release -p ember-app --example render_bench`.
 
 ## 7. Native hosts and AppKit services (`native`, `appkit`)
 
@@ -353,7 +408,8 @@ autosave_defaults_key("main") == "NSWindow Frame main"
 // ember_ui::appkit::overlay  (LiveOverlay.swift OverlayPanel 1:1)
 OverlayPanel::new(content: &NSView)          // 120×40, borderless|nonactivatingPanel, floating, becomesKeyOnlyIfNeeded, !hidesOnDeactivate,
                                              // movableByWindowBackground, .statusBar, [canJoinAllSpaces, fullScreenAuxiliary, stationary,
-                                             // ignoresCycle], clear/non-opaque, shadow, sharingType none, utilityWindow, never key/main
+                                             // ignoresCycle], clear/non-opaque, shadow, sharingType none, utilityWindow, never key/main,
+                                             // canHide = false (⌘H-hidden app: no unhide/activation on show)
 p.set_pin(Option<NSPoint>) p.pin()          // top-right anchor; setFrame:display: re-pins SIZE changes synchronously + clamps 8 pt inside
 p.on_move(f(top_right))  p.repin()  p.follow_host(&Host)  p.set_content_size(NSSize)
 p.fade_in()  p.fade_out(done)  p.order_front_regardless()  p.order_out()  p.frame()  p.set_frame_origin(..)  p.set_appearance(..)  p.ns_panel()
@@ -371,7 +427,7 @@ present_popover(anchor: &NSView, rect: Rect /* anchor coords */, edge: Edge, con
 WebViewConfig { message_handlers: vec!["sage"], draws_background: false, inspectable: false }   // Default = Ember
 WebViewController::new(cfg, on_message: impl Fn(&str /*handler*/, serde_json::Value) + 'static)
 c.load_file_url(index: &Path, read_access: &Path)  c.evaluate_js(js, Option<Box<dyn FnOnce(Result<serde_json::Value, String>)>>)
-c.on_did_finish(f)  c.focus()  c.ns_view() -> &WKWebView      js_string(s)  // == Swift jsString (JSON, `/` → `\/`)
+c.on_did_finish(f)  c.focus() -> bool /* only when key */  c.ns_view() -> &WKWebView      js_string(s)  // == Swift jsString (JSON, `/` → `\/`)
 WebViewHost::new(&controller) -> View
 
 // ember_ui::appkit::open_panel

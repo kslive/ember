@@ -50,5 +50,29 @@ name = "e2e_headless"
 harness = false
 
 [[test]]
+name = "settings_clicks"
+harness = false
+
+[[test]]
 name = "editor_bridge"
+harness = false
+
+[[test]]
+name = "click_through"
+harness = false
+
+[[test]]
+name = "resize_identity"
+harness = false
+
+[[test]]
+name = "overlay_focus"
+harness = false
+
+[[test]]
+name = "meeting_popover"
+harness = false
+
+[[test]]
+name = "meeting_open_bench"
 harness = false

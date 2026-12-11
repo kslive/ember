@@ -11,8 +11,12 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
 use ember_core::AccentPreset;
-use ember_ui::appkit::webview::{js_string, WebViewConfig, WebViewController, WebViewHost};
+use ember_ui::appkit::webview::{js_string, WebViewConfig, WebViewController};
+use ember_ui::geometry::Proposal;
 use ember_ui::prelude::*;
+use objc2::rc::Retained;
+use objc2::{MainThreadMarker, Message};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSView};
 use serde_json::Value;
 
 use super::editor_model::SummaryEditorModel;
@@ -219,8 +223,15 @@ pub struct EditorCoordinator {
 
 impl EditorCoordinator {
     /// `makeNSView`: configuration with the `sage` handler, transparent background, the bundle
-    /// loaded with read access to its folder.
+    /// loaded with read access to its folder ([`Self::create`] + [`Self::load`] in one go).
     pub fn make(editor: Rc<SummaryEditorModel>, parent: EditorParent) -> Rc<EditorCoordinator> {
+        let c = Self::create(editor, parent);
+        c.load();
+        c
+    }
+
+    /// The `WKWebView` with its `sage` handler and navigation delegate, not loaded yet.
+    pub fn create(editor: Rc<SummaryEditorModel>, parent: EditorParent) -> Rc<EditorCoordinator> {
         Rc::new_cyclic(|weak: &Weak<EditorCoordinator>| {
             let w = weak.clone();
             let web = Rc::new(WebViewController::new(WebViewConfig::default(), move |_name, body| {
@@ -235,11 +246,6 @@ impl EditorCoordinator {
                 }
             });
             editor.controller().set_web_view(&web);
-            if let Some(index) = editor_index_path()
-                && let Some(dir) = index.parent()
-            {
-                web.load_file_url(&index, dir);
-            }
             EditorCoordinator {
                 web,
                 parent: RefCell::new(parent),
@@ -248,6 +254,15 @@ impl EditorCoordinator {
                 _fallback: RefCell::new(None),
             }
         })
+    }
+
+    /// `loadFileURL(index.html, allowingReadAccessTo: <Editor dir>)`.
+    pub fn load(&self) {
+        if let Some(index) = editor_index_path()
+            && let Some(dir) = index.parent()
+        {
+            self.web.load_file_url(&index, dir);
+        }
     }
 
     /// `updateNSView`: re-point `parent`; once ready push a changed document and theme.
@@ -324,34 +339,190 @@ impl EditorCoordinator {
         *self._fallback.borrow_mut() = Some(timer);
     }
 
+    /// The web view inside a fresh per-mount container (see [`EditorHostSpec`]).
     pub fn host(&self) -> View {
-        WebViewHost::new(&self.web)
+        NativeView::new(Rc::new(EditorHostSpec { web: Retained::into_super(self.web.ns_view().retain()) }))
     }
 }
 
+/// Hosts the shared `WKWebView` in a per-mount plain container view. The engine removes an
+/// unmounted native view from its superview after mounting the new one; with the web view
+/// reused across meeting switches, removing the OLD container (not the web view itself) keeps
+/// the web view where the new mount put it.
+struct EditorHostSpec {
+    web: Retained<NSView>,
+}
+
+impl EditorHostSpec {
+    fn adopt(&self, container: &NSView) {
+        // SAFETY: plain view-hierarchy queries/mutations on the main thread.
+        let here = unsafe { self.web.superview() }.is_some_and(|s| std::ptr::eq(&*s, container));
+        if !here {
+            self.web.setFrame(container.bounds());
+            container.addSubview(&self.web);
+        }
+    }
+}
+
+impl NativeSpec for EditorHostSpec {
+    fn kind(&self) -> &'static str {
+        "ember.summary-editor"
+    }
+    fn make(&self, _cx: &NativeCx) -> Retained<NSView> {
+        let container = NSView::new(MainThreadMarker::new().expect("main thread"));
+        container.setAutoresizesSubviews(true);
+        self.web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+        self.adopt(&container);
+        container
+    }
+    fn update(&self, view: &NSView, _cx: &NativeCx) {
+        self.adopt(view);
+    }
+    /// Fills the proposal (NSViewRepresentable without intrinsic size); 10 pt when unspecified.
+    fn size_that_fits(&self, p: Proposal, _env: &Env) -> Size {
+        Size::new(p.width.filter(|w| w.is_finite()).unwrap_or(10.0), p.height.filter(|h| h.is_finite()).unwrap_or(10.0))
+    }
+}
+
+/// The app-wide editor web view, shared by every mounted summary pane (one at a time in the
+/// app). Swift re-creates the `WKWebView` per meeting open (the container is `.id(meetingId)`);
+/// here it is created once when a summary pane first appears and REUSED across meeting switches
+/// (Swift's own warm path: `setDoc` with a new epoch after `beginSwitch`), then released one
+/// run-loop turn after the last pane disappears — so, like Swift, the editor exists only while a
+/// meeting summary is shown. Creation runs off the render path and is split over two run-loop
+/// turns (create, then `loadFileURL`) so the frame showing the skeleton commits first.
+#[derive(Default)]
+struct EditorPool {
+    owner: Option<Weak<SummaryEditorModel>>,
+    coordinator: Option<Rc<EditorCoordinator>>,
+    loaded: bool,
+    /// Latest `parent` seen while the coordinator does not exist yet.
+    pending_parent: Option<EditorParent>,
+    mounts: usize,
+    create: Option<Timer>,
+    release: Option<Timer>,
+}
+
+thread_local! {
+    static POOL: RefCell<EditorPool> = RefCell::new(EditorPool::default());
+}
+
+/// One mounted summary pane (kept in its view scope).
+struct EditorMount;
+
+impl EditorMount {
+    fn new() -> EditorMount {
+        POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            p.mounts += 1;
+            p.release = None;
+        });
+        EditorMount
+    }
+}
+
+impl Drop for EditorMount {
+    fn drop(&mut self) {
+        POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            p.mounts = p.mounts.saturating_sub(1);
+            if p.mounts == 0 {
+                p.release = Some(Timer::once(0.0, || {
+                    let dropped = POOL.with(|p| {
+                        let mut p = p.borrow_mut();
+                        if p.mounts > 0 {
+                            return None;
+                        }
+                        p.create = None;
+                        p.pending_parent = None;
+                        p.loaded = false;
+                        p.coordinator.take()
+                    });
+                    drop(dropped);
+                }));
+            }
+        });
+    }
+}
+
+/// Runs the next creation step (create the web view, then load the bundle) one run-loop turn
+/// from now, each in its own turn.
+fn schedule_creation_step(editor: Rc<SummaryEditorModel>) {
+    let timer = Timer::once(0.0, move || {
+        let step = POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            if p.mounts == 0 {
+                return None;
+            }
+            match &p.coordinator {
+                None => p.pending_parent.take().map(Err),
+                Some(c) if !p.loaded => Some(Ok(c.clone())),
+                Some(_) => None,
+            }
+        });
+        match step {
+            Some(Err(parent)) => {
+                let c = EditorCoordinator::create(editor.clone(), parent);
+                POOL.with(|p| p.borrow_mut().coordinator = Some(c));
+                schedule_creation_step(editor.clone());
+            }
+            Some(Ok(c)) => {
+                c.load();
+                POOL.with(|p| p.borrow_mut().loaded = true);
+                invalidate();
+            }
+            None => {}
+        }
+    });
+    POOL.with(|p| p.borrow_mut().create = Some(timer));
+}
+
 /// `SummaryWebEditorView(text: $editor.text, themeJSON:, controller:, onOpenLink:, onFlushDoc:,
-/// onReady:)` — one `WKWebView` per view identity (the container is `.id(meetingId)`).
+/// onReady:)`. The shared web view is shown once loaded; until then a clear placeholder (the
+/// editor is hidden behind the skeleton until `ready` + the 550 ms settle window anyway).
 pub fn summary_web_editor(editor: Rc<SummaryEditorModel>, parent: EditorParent) -> View {
     stateful(move |scope| {
-        let slot: Rc<RefCell<Option<Rc<EditorCoordinator>>>> = scope.retained(|| RefCell::new(None));
+        let _mount: Rc<EditorMount> = scope.retained(EditorMount::new);
         let parent = EditorParent {
             theme_json: parent.theme_json.clone(),
             on_open_link: parent.on_open_link.clone(),
             on_ready: parent.on_ready.clone(),
         };
-        let existing = slot.borrow().clone();
-        let coordinator = match existing {
-            Some(c) => {
-                c.update(parent);
-                c
+        let (ready, stale) = POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            let same_owner = p.owner.as_ref().and_then(Weak::upgrade).is_some_and(|o| Rc::ptr_eq(&o, &editor));
+            let stale = if same_owner {
+                None
+            } else {
+                p.owner = Some(Rc::downgrade(&editor));
+                p.loaded = false;
+                p.create = None;
+                p.coordinator.take()
+            };
+            ((p.loaded).then(|| p.coordinator.clone()).flatten(), stale)
+        });
+        drop(stale);
+        if let Some(c) = ready {
+            c.update(parent);
+            return c.host();
+        }
+        let start = POOL.with(|p| {
+            let mut p = p.borrow_mut();
+            match &p.coordinator {
+                Some(c) => {
+                    c.update(parent);
+                    false
+                }
+                None => {
+                    p.pending_parent = Some(parent);
+                    p.create.is_none()
+                }
             }
-            None => {
-                let c = EditorCoordinator::make(editor.clone(), parent);
-                *slot.borrow_mut() = Some(c.clone());
-                c
-            }
-        };
-        coordinator.host()
+        });
+        if start {
+            schedule_creation_step(editor.clone());
+        }
+        Color::CLEAR.into_view()
     })
 }
 

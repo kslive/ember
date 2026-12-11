@@ -3,6 +3,7 @@
 //! `WindowConfigurator` (values dumped from a SwiftUI probe on macOS 26, see API.md §7a).
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
@@ -15,6 +16,7 @@ use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize
 
 use super::app::{activate, mtm, ns_appearance, retain_with};
 use crate::color::ColorScheme;
+use crate::guard::contain;
 
 #[derive(Clone, Debug)]
 pub struct WindowConfig {
@@ -66,10 +68,10 @@ pub fn style_mask(full_size_content: bool) -> NSWindowStyleMask {
     m
 }
 
-type ResizeFn = Box<dyn Fn(NSSize)>;
+type ResizeFn = Rc<dyn Fn(NSSize)>;
 
 pub struct WindowIvars {
-    on_close: RefCell<Option<Box<dyn Fn()>>>,
+    on_close: RefCell<Option<Rc<dyn Fn()>>>,
     on_resize: RefCell<Option<ResizeFn>>,
 }
 
@@ -85,19 +87,31 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowObserver {
         #[unsafe(method(windowWillClose:))]
         fn will_close(&self, _n: &NSNotification) {
-            if let Some(f) = &*self.ivars().on_close.borrow() {
-                f();
+            // Clone out: no borrow across the callback (it may re-register or close again).
+            let f = self.ivars().on_close.try_borrow().ok().and_then(|f| f.clone());
+            if let Some(f) = f {
+                contain("WindowObserver.windowWillClose", || f());
             }
+        }
+
+        /// Pending `.focused` requests (gated on key in text_field.rs) apply on the next render.
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn did_become_key(&self, _n: &NSNotification) {
+            contain("WindowObserver.windowDidBecomeKey", crate::invalidate);
         }
 
         #[unsafe(method(windowDidResize:))]
         fn did_resize(&self, n: &NSNotification) {
-            let Some(obj) = n.object() else { return };
-            let Ok(w) = obj.downcast::<NSWindow>() else { return };
-            let size = w.contentLayoutRect().size;
-            if let Some(f) = &*self.ivars().on_resize.borrow() {
-                f(size);
-            }
+            contain("WindowObserver.windowDidResize", || {
+                let Some(obj) = n.object() else { return };
+                let Ok(w) = obj.downcast::<NSWindow>() else { return };
+                let size = w.contentLayoutRect().size;
+                // Re-entrant during live resize/layout → try_borrow; never held across `f`.
+                let f = self.ivars().on_resize.try_borrow().ok().and_then(|f| f.clone());
+                if let Some(f) = f {
+                    f(size);
+                }
+            });
         }
     }
 );
@@ -191,12 +205,12 @@ impl MainWindow {
     }
 
     pub fn on_close(&self, f: impl Fn() + 'static) {
-        *self.observer.ivars().on_close.borrow_mut() = Some(Box::new(f));
+        *self.observer.ivars().on_close.borrow_mut() = Some(Rc::new(f));
     }
 
     /// Called with the new content size after every live resize step.
     pub fn on_resize(&self, f: impl Fn(NSSize) + 'static) {
-        *self.observer.ivars().on_resize.borrow_mut() = Some(Box::new(f));
+        *self.observer.ivars().on_resize.borrow_mut() = Some(Rc::new(f));
     }
 
     /// `.preferredColorScheme` for this window (`None` = follow the app / system).

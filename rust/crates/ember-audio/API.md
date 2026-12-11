@@ -27,6 +27,8 @@ RecordingEngine::purge_recordings()           // call on launch AND applicationW
 - Files: `<rec_dir>/<meetingId>-mic.caf`, `<meetingId>-sys.caf` (CAF LPCM Float32 48 kHz mono). `meetingId` = uppercase UUID string, as Swift.
 - `start` fails only on dir creation / mic-file creation (`EngineError::{CreateDir, MicFile}`); status returns to Idle and the app shows `toast.recFailed`. Mic start failures are retried 8 × 0.4 s silently.
 - Mic device: `ember.micDevice` (NSUserDefaults, "" = default) → default input → first non-aggregate input. Override source: `set_preferred_mic_uid_source(Arc<dyn Fn() -> Option<String>>)`.
+- Threading: `start()` blocks only for its own mic start (~50 ms; the first ever start can also block on the System-Audio-Recording TCC prompt inside `AudioDeviceStart`, as in Swift). `pause/resume/stop`/device-lost never wait on CoreAudio: the AUHAL start/stop runs on the serial queue `com.kslff.ember.mic`. After `pause()`/`stop()` return no further mic samples are appended.
+- System audio arrives only once something has played since the tap was built (the timeline pads the gap with zeros).
 - `Levels` fire on the mic RT thread at the mic callback rate (~94 Hz); no updates while the mic is not running.
 - `Elapsed` fires every 0.2 s while recording (excludes paused time).
 - Test hooks (also used by synthetic tests): `on_mic_buffer(&PcmBuffer, host)`, `append_system_live(&[f32], host)`.

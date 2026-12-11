@@ -272,8 +272,14 @@ impl AppModel {
         }
         // Calendar re-request when the grant is gone (AM:133-135).
         if SettingsStore::calendar_titles_on() && self.platform.calendar_access() == Access::NotDetermined {
-            self.platform.request_calendar_access();
+            self.platform.request_calendar_access(Box::new(|_| {}));
         }
+    }
+
+    /// The OS-integration service (`SystemPlatform`, or a quiet/test double). Blocking calls
+    /// must run off the main thread.
+    pub fn platform(&self) -> Arc<dyn PlatformApi> {
+        self.platform.clone()
     }
 
     /// Replaces the headless overlay bookkeeping with the real `OverlayController` (UI).

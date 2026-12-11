@@ -3,7 +3,7 @@
 //! the height proposal by truncating the last visible line, `lineLimit`, `lineSpacing`,
 //! `tracking`/`kerning`, `multilineTextAlignment`, `truncationMode`, `textCase`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Add;
@@ -262,6 +262,9 @@ pub struct TextLayout {
     pub synthetic_italic: bool,
     pub scheme: ColorScheme,
     pub string: String,
+    /// Hash of the spans and style (not the proposal): equal for re-layouts of the same text at
+    /// another width, so the renderer cross-fades only real content changes.
+    pub content: u64,
 }
 
 impl std::fmt::Debug for TextLayout {
@@ -374,29 +377,59 @@ fn line_bounds(line: &CTLine) -> (f64, f64, f64, f64) {
     (w - trailing, a, d, l)
 }
 
-thread_local! {
-    static CACHE: RefCell<HashMap<u64, Rc<TextLayout>>> = RefCell::new(HashMap::new());
+/// A cached layout and the layout pass that last used it.
+struct CacheEntry {
+    layout: Rc<TextLayout>,
+    pass: u64,
 }
+
+thread_local! {
+    static CACHE: RefCell<HashMap<u64, CacheEntry>> = RefCell::new(HashMap::new());
+    /// Completed `LayoutCx::run` passes on this thread (every host).
+    static PASS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Layout passes an unused cached layout survives. Every pass lays out all the texts its host
+/// shows, so the cache keeps what is on screen (plus recent proposals) instead of every text
+/// laid out since launch; another host's layouts survive a few passes of this one.
+const CACHE_PASSES: u64 = 8;
 
 /// Lays out `spans` with `style` for `proposal` (cached).
 pub fn layout_text(spans: &[TextSpan], style: &TextStyle, proposal: Proposal) -> Rc<TextLayout> {
     let mut h = DefaultHasher::new();
     spans.hash(&mut h);
     style.hash(&mut h);
+    let content = h.finish();
     proposal.bits().hash(&mut h);
     let key = h.finish();
-    if let Some(l) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+    let pass = PASS.with(Cell::get);
+    let hit = CACHE.with(|c| {
+        c.borrow_mut().get_mut(&key).map(|e| {
+            e.pass = pass;
+            e.layout.clone()
+        })
+    });
+    if let Some(l) = hit {
         return l;
     }
-    let l = Rc::new(compute(spans, style, proposal));
+    let l = Rc::new(compute(spans, style, proposal, content));
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() > 8192 {
             c.clear();
         }
-        c.insert(key, l.clone());
+        c.insert(key, CacheEntry { layout: l.clone(), pass });
     });
     l
+}
+
+/// End of a `LayoutCx::run` pass: drops the layouts no pass used in the last `CACHE_PASSES`.
+pub(crate) fn end_layout_pass() {
+    let pass = PASS.with(|p| {
+        p.set(p.get() + 1);
+        p.get()
+    });
+    CACHE.with(|c| c.borrow_mut().retain(|_, e| e.pass + CACHE_PASSES >= pass));
 }
 
 /// Typographic width including trailing spaces but excluding a trailing hard newline.
@@ -489,7 +522,7 @@ fn push_out_orphans(ts: &CTTypesetter, u: &[u16], ranges: &mut [(isize, isize)],
 
 const UNBOUNDED: f64 = 1.0e7;
 
-fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
+fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal, content: u64) -> TextLayout {
     let r = resolve(spans, st);
     let cf = as_cf(&r.attr);
     let total = cf.length();
@@ -512,6 +545,7 @@ fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
             synthetic_italic: false,
             scheme: st.scheme,
             string: String::new(),
+            content,
         };
     }
     // SAFETY: valid attributed string.
@@ -618,6 +652,7 @@ fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
         synthetic_italic: r.synthetic_italic,
         scheme: st.scheme,
         string: r.string,
+        content,
     }
 }
 

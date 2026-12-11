@@ -8,6 +8,8 @@
 //! ember-visual-diff selftest --out <dir>
 //! ```
 
+#[cfg(feature = "screens")]
+mod anim;
 mod catalog;
 mod diff;
 mod report;
@@ -100,6 +102,8 @@ fn main() -> ExitCode {
         "list" => list(&args),
         "compare" => compare_files(&args),
         "selftest" => out_dir(&args).and_then(|o| selftest::run(&o)),
+        #[cfg(feature = "screens")]
+        "anim" => anim_cmd(&args),
         other => Err(format!("unknown command {other}\n{USAGE}")),
     };
     match res {
@@ -109,6 +113,24 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// `anim capture --out <dir> [--cases …]` | `anim report [--swift <dir>] --rust <dir> --out <dir> [--cases …]`.
+#[cfg(feature = "screens")]
+fn anim_cmd(args: &Args) -> Result<bool, String> {
+    let filter = args.get("--cases");
+    match args.positional.get(1).map(String::as_str) {
+        Some("capture") => {
+            register_ember_fonts()?;
+            anim::capture_all(&out_dir(args)?, filter, matches).map(|_| true)
+        }
+        Some("report") => {
+            let swift = args.get("--swift").map(PathBuf::from).unwrap_or_else(anim::default_swift_dir);
+            let rust = args.get("--rust").map(PathBuf::from).ok_or("--rust <dir> is required")?;
+            anim::report(&swift, &rust, &out_dir(args)?, filter, matches)
+        }
+        _ => Err("usage: ember-visual-diff anim capture --out <dir> [--cases …] | anim report [--swift <dir>] --rust <dir> --out <dir> [--cases …]".into()),
     }
 }
 

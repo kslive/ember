@@ -24,6 +24,7 @@ use objc2_foundation::{NSRunLoopCommonModes, NSNotification, NSObjectProtocol, N
 use super::app::{mtm, ns_appearance};
 use crate::animation::Animation;
 use crate::color::ColorScheme;
+use crate::guard::contain;
 use crate::host::Host;
 
 /// Distance kept from the visible-frame edges (`OverlayPanel.clamped`).
@@ -103,7 +104,7 @@ pub fn bloom_corner(corner: NSPoint, vis: NSRect) -> (bool, bool) {
     (corner.x >= mid_x, corner.y >= mid_y)
 }
 
-type MoveFn = Box<dyn Fn(NSPoint)>;
+type MoveFn = Rc<dyn Fn(NSPoint)>;
 
 pub struct PanelIvars {
     pin: Cell<Option<NSPoint>>,
@@ -132,7 +133,8 @@ define_class!(
         /// Only SIZE changes are re-pinned; plain moves (user drags) pass through.
         #[unsafe(method(setFrame:display:))]
         fn set_frame_display(&self, frame: NSRect, display: bool) {
-            let r = self.repinned(frame);
+            // Fallback after a contained panic: AppKit's frame unchanged.
+            let r = contain("OverlayPanel.setFrame:display:", || self.repinned(frame)).unwrap_or(frame);
             // SAFETY: forwarding to NSWindow's implementation.
             let _: () = unsafe { msg_send![super(self), setFrame: r, display: display] };
         }
@@ -146,8 +148,10 @@ define_class!(
         fn did_move(&self, _n: &NSNotification) {
             let f = self.frame();
             let corner = NSPoint::new(f.origin.x + f.size.width, f.origin.y + f.size.height);
-            if let Some(cb) = &*self.ivars().on_move.borrow() {
-                cb(corner);
+            // Re-entrant move during `on_move` → skip; never hold the borrow across the callback.
+            let cb = self.ivars().on_move.try_borrow().ok().and_then(|c| c.clone());
+            if let Some(cb) = cb {
+                contain("OverlayPanel.windowDidMove", || cb(corner));
             }
         }
     }
@@ -194,6 +198,9 @@ impl OverlayPanel {
         p.setFloatingPanel(true);
         p.setBecomesKeyOnlyIfNeeded(true);
         p.setHidesOnDeactivate(false);
+        // Not hidden with the app (⌘H / `open -j`): ordering a hideable window front in a hidden
+        // app makes AppKit unhide = activate it and key the main window — a focus steal mid-call.
+        p.setCanHide(false);
         p.setMovableByWindowBackground(true);
         p.setLevel(NSStatusWindowLevel);
         p.setCollectionBehavior(
@@ -223,7 +230,7 @@ impl OverlayPanel {
 
     /// `windowDidMove` with the new top-right corner (user drag re-learns the pin).
     pub fn on_move(&self, f: impl Fn(NSPoint) + 'static) {
-        *self.panel.ivars().on_move.borrow_mut() = Some(Box::new(f));
+        *self.panel.ivars().on_move.borrow_mut() = Some(Rc::new(f));
     }
 
     /// `repin()`: moves the current size so its top-right sits on the pin (clamped).
@@ -252,7 +259,8 @@ impl OverlayPanel {
         let running: Rc<RefCell<Option<Retained<NSTimer>>>> = Rc::new(RefCell::new(None));
         host.on_ideal_size(move |size, anim| {
             let Some(panel) = weak.load() else { return };
-            if let Some(t) = running.borrow_mut().take() {
+            let previous = running.borrow_mut().take();
+            if let Some(t) = previous {
                 t.invalidate();
             }
             let to = NSSize::new(size.width, size.height);
@@ -264,13 +272,14 @@ impl OverlayPanel {
             let start = Instant::now();
             let weak = Weak::from_retained(&panel);
             let block = block2::RcBlock::new(move |timer: std::ptr::NonNull<NSTimer>| {
-                let (size, done) = animated_size(from, to, &anim, start.elapsed().as_secs_f64());
-                match weak.load() {
-                    Some(p) => set_size(&p, size),
-                    // SAFETY: AppKit passes the firing timer.
-                    None => return unsafe { timer.as_ref() }.invalidate(),
-                }
-                if done {
+                // A contained panic stops the animation (`None` → invalidate).
+                let keep = contain("OverlayPanel.follow_host timer", || {
+                    let (size, done) = animated_size(from, to, &anim, start.elapsed().as_secs_f64());
+                    let p = weak.load()?;
+                    set_size(&p, size);
+                    (!done).then_some(())
+                });
+                if keep.flatten().is_none() {
                     // SAFETY: AppKit passes the firing timer.
                     unsafe { timer.as_ref() }.invalidate();
                 }
@@ -319,17 +328,21 @@ impl OverlayPanel {
         let changes = RcBlock::new({
             let p = p.clone();
             move |ctx: std::ptr::NonNull<NSAnimationContext>| {
-                // SAFETY: AppKit passes a valid context.
-                unsafe { ctx.as_ref() }.setDuration(OVERLAY_FADE_OUT);
-                // SAFETY: `animator` returns a proxy of the same class.
-                let proxy: Retained<NSWindow> = unsafe { msg_send![&*p, animator] };
-                proxy.setAlphaValue(0.0);
+                contain("OverlayPanel.fade_out changes", || {
+                    // SAFETY: AppKit passes a valid context.
+                    unsafe { ctx.as_ref() }.setDuration(OVERLAY_FADE_OUT);
+                    // SAFETY: `animator` returns a proxy of the same class.
+                    let proxy: Retained<NSWindow> = unsafe { msg_send![&*p, animator] };
+                    proxy.setAlphaValue(0.0);
+                });
             }
         });
         let completion = RcBlock::new(move || {
-            p.orderOut(None);
-            p.setAlphaValue(1.0);
-            done();
+            contain("OverlayPanel.fade_out completion", || {
+                p.orderOut(None);
+                p.setAlphaValue(1.0);
+                done();
+            });
         });
         NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&completion));
     }

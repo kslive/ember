@@ -87,6 +87,34 @@ dampingFraction) / repeatForever; never `.default`.
   masked or blurred item (CA masks/filters a layer's own shadow) keep the composite shadow.
 * `.stroke` with a gradient grows the gradient layer by half the line width (CA clipped the outer
   half of the stroke to the frame).
+* Only explicit animations run (SwiftUI): every layer the reconciler creates (containers, content,
+  mirrors, mask roots, clip/gradient `CAShapeLayer` masks, `drawInContext:` text/canvas layers)
+  has a delegate answering `NSNull` for every action key, and `Reconciler::update` disables
+  actions on whatever transaction it runs in — so live resize, plain `State::set` and the
+  display pass (text redrawn after re-wrapping) never slide/fade. A pure re-layout keeps every
+  layer (identity is structural, never size-dependent; masks are updated in place) and text
+  cross-fades only when its content changed under an animation. Tests: `tests/render_identity.rs`,
+  `ember-app/tests/resize_identity.rs` (real Home/Settings, 30 live-resize steps).
+* Transactions: passes coalesce per run-loop turn, so when `State` changes made with and without
+  `with_animation` meet in one turn, the pending pass renders first on its own (a timer tick never
+  rides an unrelated animation); engine invalidations (press/hover) join either. `scrollTo` inside
+  `with_animation` animates the scroll only, not the pass that lays out its target.
+* The reconciler touches a layer only when its input changed: unchanged shape content (same
+  description, appearance, hoisted clip), frames, sublayer lists and clip masks are skipped — each
+  CALayer set dirties the layer for the commit. Path identity is a bit-exact hash, not `Debug` text.
+* `.animation(a, value)` keeps its previous value per modifier level (node key + chain depth), like
+  SwiftUI's per-modifier storage: chained `.animation(_, x).animation(_, y)` on one view (the shell:
+  language + toast) must not share a slot — a shared slot made each modifier see the other's value
+  as changed, so every render (live resize included) animated the whole shell with the toast spring.
+  Test: `layout::tests::chained_animation_modifiers_track_values_separately`.
+* `LazyVStack` inside a `ScrollView` is lazy at layout time (SwiftUI): only rows within the visible
+  rect ± one viewport are built (`RNode`s, lifecycle, layers) and measured for the render; the
+  others keep their last measured extent in a per-host row-size cache (by row identity; across
+  width changes too — live resize re-measures only visible rows), rows never measured past the
+  window get the mean of the measured ones (SwiftUI's estimate). The host passes each mounted
+  scroll view's visible rect into layout (`LayoutCx::scroll_windows`); scrolling within half a
+  viewport of the built window's edge triggers a re-layout; `ScrollProxy.scroll_to` finds unbuilt
+  rows by their `.id` slot. Snapshots (no cache) measure every row.
 
 ## Deviations / open items
 
@@ -128,3 +156,73 @@ Residuals (open):
   same update as the mount takes effect. `.opacity(0)` never hides a native view (alpha only).
 * `.compositingGroup().opacity()` fades the group as one image (`allowsGroupOpacity` was never set:
   the mounted state started as "group").
+* Hit testing follows SwiftUI's shape semantics: a filled shape takes clicks in its fill, a stroked
+  one (`stroke`, `strokeBorder`) only on its stroke ring — a card border drawn as
+  `.overlay(RoundedRectangle.strokeBorder)` never swallows clicks meant for the card's buttons
+  (Settings cards, dialogs). Test: `tests/liveness.rs` `stroked_overlay_passes_clicks`.
+
+## Accessibility (AXBridge)
+
+Ground truth: SwiftUI's `NSHostingView` dumped in-process (scratch tools in
+`ember-rs-lab/AXBridge/{sw,shell,settings,design}`: `AXDump.swift` + `ax-dump` drivers compiled against
+the same modules as `rust/tools/swiftui-ref*`). SwiftUI builds its `AccessibilityNode` tree only once
+an assistive client is connected: the dump sets `AXEnhancedUserInterface` on NSApp (what VoiceOver
+does), queries `accessibilityChildren` once, lets the run loop settle, then walks the nodes with KVC
+(they implement the NSAccessibility getters without a Swift-visible conformance).
+
+Measured rules (macOS 26, implemented in `accessibility.rs`):
+* `Text` → `AXStaticText`, value = displayed string (`.textCase`, markdown stripped), frame = the
+  Text's own frame (not padding/backgrounds). `.accessibilityLabel` on a Text replaces the *value*.
+* `Button` → one `AXButton`, content not exposed (a nested button neither). Label = texts joined
+  with ", " (images ignored when there is text: `HStack { Image; Text("Start") }` → "Start"); no text →
+  images' labels; shapes only → no label (EmberToggle, dialog close icon, record button). Frame = union
+  of the drawn content and `.contentShape` areas, effects applied (`.scaleEffect`/`.offset`), opacity-0
+  and accessibility-hidden parts included, empty `.frame`/`.padding` space excluded. Disabled →
+  `AXEnabled` NO. `.help` → `AXHelp`.
+* `Image(systemName:)` → `AXImage` labelled with the symbol's accessibility description (SwiftUI
+  localises it to the *system* language, AppKit's `NSImage(systemSymbolName:)` to the process
+  language; symbols without one use their name); `Image(nsImage:)` → the NSImage's description.
+* Not elements: shapes, `Color`, `Canvas`, `Divider`, stacks/backgrounds/overlays (flattened),
+  `.onTapGesture` containers (their texts stay separate static texts). `.opacity(0)`, `.hidden()` and
+  `.accessibilityHidden(true)` drop the subtree (`accessibilityHidden(false)` inside does not undo).
+* `.contentShape` around a single element extends that element's frame.
+* `.accessibilityLabel`: outermost wins; on a container every element gets it; on a platform view
+  (Picker, TextField) it labels the view.
+* Order: not tree order. SwiftUI sorts siblings with a stable insertion sort over tree order using
+  `ax_less(a, b)` = identical frames → true; same row (either frame's vertical centre strictly
+  inside the other's vertical span) → strict horizontal precedence (`a.minX < b.minX && a.maxX <
+  b.maxX`, or the reverse → false); otherwise `a.minY < b.minY || a.maxY < b.maxY`. The relation is
+  intentionally non-transitive for nested frames (a dialog over a scroll area comes before it).
+  Fitted on 1160 randomized layouts (2–37 elements, pairs both orders, containers) — 1160/1160 exact.
+* Scroll views are `AXScrollArea`s whose content is sorted separately. SwiftUI wraps lazy stacks in an
+  `AXOpaqueProviderGroup/AXOpaqueProviderList` level; ember-ui's document host exposes the rows
+  directly (same elements, one level less).
+
+Implementation: `RNode` carries `ax_hidden`/`ax_label` (marked on the nodes a modifier produced —
+no container, no layer). The host view overrides `accessibilityChildren` / `accessibilityHitTest:`;
+elements (`NSAccessibilityElement` subclass) are built on the first query and then refreshed after
+every render, reusing the object per node key (VoiceOver focus survives) and posting `LayoutChanged`
+(children set/order changed), `ValueChanged` (text), `TitleChanged` (label), `UIElementDestroyed`.
+Frames are kept in host coordinates and converted to the screen on each `accessibilityFrame` query
+(`accessibilityFrameInParentSpace` is treated as unflipped by AppKit). `AXPress` runs the button's
+click action; only buttons allow it. `.accessibilityElement(children:)` is not ported: Ember's Swift
+never uses it.
+
+Comparison (scratch `ember-rs-lab/AXBridge/axcmp` hosts the visual-diff catalog cases in real
+`Host`s; `axdiff.py` diffs role + label/value sequences): shell (14 `_en_dark` cases) 197/197,
+settings (18) 632/639, design (45 cases; `ds_rename_dark` against the real `RenameDialog`) 286/300
+elements match. Residuals, all justified:
+* `ds_button_*` Hover/Pressed and `ds_rename_light`: the SwiftUI references are forced-state
+  *replicas* (static `Text`, no TextField); ember-ui renders real Buttons. The real `RenameDialog`
+  dumped in SwiftUI matches 4/4.
+* `ds_sage_*` text frames: the replica lacks `SageGlowButton`'s `.contentShape(Capsule())`.
+* settings data-location text: fixture HOME path differs between the two dumps.
+* `settings_transcription_tinyasr`: SwiftUI's `Picker(label, …)` labels the popup ("Speech
+  language"); the Rust `Picker::menu` call site passes no label (`.accessibility_label(&label)` on it
+  fixes it — ember-app).
+* `settings_updates_downloading`: `NSProgressIndicator` spinner reports `AXValue` 1 / disabled vs
+  SwiftUI's 0 (AppKit control, appkit/progress.rs).
+* Record button frame 110 vs 94 pt: `haloPulse` repeats forever; SwiftUI reports the in-flight
+  presentation scale, ember-ui the model value (1.45).
+* Native control frames (NSTextField ±1 pt) and one CJK wrapped Text width (581 vs 633 pt, text
+  measurement, not AX).

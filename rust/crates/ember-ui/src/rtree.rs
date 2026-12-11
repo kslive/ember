@@ -64,7 +64,7 @@ impl Interaction {
 
 pub(crate) enum RKind {
     Group,
-    Text { layout: Rc<TextLayout>, crossfade: bool, selectable: bool },
+    Text { layout: Rc<TextLayout>, selectable: bool },
     Shape { shape: Shape, draw: ShapeDraw, trim: Option<(f64, f64)>, fg: Paint },
     Image { source: ImageSource, size: Size, point_size: f64, weight: f64, tint: Option<Color> },
     Canvas { ops: Vec<CanvasOp>, fg: Paint },
@@ -78,6 +78,10 @@ pub(crate) struct RScroll {
     pub content_size: Size,
     pub content: Rc<RNode>,
     pub proxy: Option<ScrollProxy>,
+    /// Document rect lazy rows were laid out in (scrolling beyond it needs a re-layout).
+    pub window: Rect,
+    /// `.id`s of lazy rows outside `window` (not laid out) with their document rects.
+    pub lazy_ids: Vec<(u64, Rect)>,
 }
 
 pub(crate) struct RNode {
@@ -103,6 +107,10 @@ pub(crate) struct RNode {
     pub hit_testing: bool,
     pub explicit_id: Option<u64>,
     pub lazy_rows: bool,
+    /// `.accessibility_hidden(true)`: the subtree is not exposed to accessibility clients.
+    pub ax_hidden: bool,
+    /// `.accessibility_label(..)`: label of the element(s) this node produces.
+    pub ax_label: Option<Rc<str>>,
     pub children: Vec<RNode>,
 }
 
@@ -128,6 +136,8 @@ impl RNode {
             hit_testing: true,
             explicit_id: None,
             lazy_rows: false,
+            ax_hidden: false,
+            ax_label: None,
             children: Vec::new(),
         }
     }
@@ -162,6 +172,8 @@ pub(crate) struct PopoverReq {
     pub edge: Edge,
     pub content: Rc<dyn Fn() -> View>,
     pub anchor: Rect,
+    /// Innermost enclosing scroll view (node key): `anchor` is in its document's coordinates.
+    pub scroll: Option<u64>,
     pub scheme: ColorScheme,
 }
 

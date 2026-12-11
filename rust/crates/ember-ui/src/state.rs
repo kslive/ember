@@ -47,6 +47,7 @@ impl<T: 'static> State<T> {
         f(&self.0.borrow())
     }
     pub fn set(&self, v: T) {
+        separate_transactions();
         *self.0.borrow_mut() = v;
         invalidate();
     }
@@ -60,6 +61,7 @@ impl<T: 'static> State<T> {
         }
     }
     pub fn update(&self, f: impl FnOnce(&mut T)) {
+        separate_transactions();
         f(&mut self.0.borrow_mut());
         invalidate();
     }
@@ -119,16 +121,25 @@ pub(crate) trait Renderable {
     fn is_alive(&self) -> bool {
         true
     }
+    /// Inside this host's render (layout, reconcile, a nested render request).
+    fn is_rendering(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]
 struct Runtime {
     dirty: bool,
+    /// A flush block is queued on the main run loop.
     scheduled: bool,
-    flushing: bool,
+    /// Nesting depth of running flushes (a host render can spin a nested run loop).
+    flushing: u32,
     hosts: Vec<Weak<dyn Renderable>>,
     pending_animation: Option<Animation>,
     disable_animation: bool,
+    /// A `State` changed outside any animation since the last flush (engine-level invalidations —
+    /// press/hover highlight — don't count: they may join an animated pass).
+    plain_state: bool,
     post_render: Vec<Box<dyn FnOnce()>>,
 }
 
@@ -151,19 +162,25 @@ pub(crate) fn register_host(h: Weak<dyn Renderable>) {
     invalidate();
 }
 
-/// Marks every host dirty; one re-render happens on the next run-loop turn.
-/// Safe to call without AppKit/hosts (no-op apart from the flag).
+/// Marks every host dirty; one re-render happens on the next run-loop turn (also when called
+/// from inside a render: the request is never dropped). Safe to call without AppKit/hosts
+/// (no-op apart from the flag).
 pub fn invalidate() {
+    mark_dirty(CURRENT_ANIMATION.with(|c| *c.borrow()));
+}
+
+/// `invalidate` with an explicit transaction (`None`: none, `Some(None)`: animations disabled).
+fn mark_dirty(txn: Option<Option<Animation>>) {
     let schedule = RT.with(|rt| {
         let mut rt = rt.borrow_mut();
         rt.dirty = true;
-        if let Some(a) = CURRENT_ANIMATION.with(|c| *c.borrow()) {
+        if let Some(a) = txn {
             match a {
                 Some(anim) => rt.pending_animation = Some(anim),
                 None => rt.disable_animation = true,
             }
         }
-        if rt.scheduled || rt.flushing || rt.hosts.is_empty() {
+        if rt.scheduled || rt.hosts.is_empty() {
             return false;
         }
         rt.scheduled = true;
@@ -174,12 +191,49 @@ pub fn invalidate() {
     }
 }
 
+/// SwiftUI scopes an animation to the changes made in its transaction. Passes are coalesced per
+/// run-loop turn, so when a `State` change and a pending pass mix animated and plain state
+/// changes, the pending pass renders on its own first: a timer tick never rides along an
+/// unrelated `with_animation` change (cross-fading its text, sliding its frame), and vice versa.
+fn separate_transactions() {
+    let animated = matches!(CURRENT_ANIMATION.with(|c| *c.borrow()), Some(Some(_)));
+    let flush_first = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        let pending_animated = rt.pending_animation.is_some() && !rt.disable_animation;
+        let mixed = if animated { rt.plain_state } else { pending_animated };
+        let flush = rt.dirty
+            && mixed
+            && rt.flushing == 0
+            && !rt.hosts.is_empty()
+            // A change made inside a render (layout, `on_change`, …) joins the next pass.
+            && !rt.hosts.iter().any(|h| h.upgrade().is_some_and(|h| h.is_rendering()));
+        if !animated && !flush {
+            rt.plain_state = true;
+        }
+        flush
+    });
+    if flush_first {
+        flush();
+        if !animated {
+            RT.with(|rt| rt.borrow_mut().plain_state = true);
+        }
+    }
+}
+
 fn schedule_flush() {
-    let block = RcBlock::new(flush);
+    let block = RcBlock::new(|| {
+        crate::guard::contain("ember-ui render flush", flush);
+    });
     let rl = NSRunLoop::mainRunLoop();
-    // SAFETY: common modes keep re-renders running during scroll/menu tracking.
+    // SAFETY: common modes keep re-renders running during live resize, scroll and menu tracking.
     let modes = NSArray::from_slice(&[unsafe { NSRunLoopCommonModes }]);
     unsafe { rl.performInModes_block(&modes, &block) };
+    // Performed blocks do not wake a sleeping run loop: a request made from a before-waiting
+    // observer (CA commit / AppKit display cycle, cursor update) would otherwise wait for the
+    // next unrelated event.
+    if let Some(main) = objc2_core_foundation::CFRunLoop::main() {
+        main.wake_up();
+    }
 }
 
 /// Returns and clears the dirty flag (offscreen settling loops).
@@ -187,35 +241,55 @@ pub(crate) fn take_dirty() -> bool {
     RT.with(|rt| std::mem::replace(&mut rt.borrow_mut().dirty, false))
 }
 
-/// Runs `f` after the current/next render completes (lifecycle callbacks).
+/// Runs `f` after the current/next render completes (lifecycle callbacks). A running flush drains
+/// the queue; otherwise a flush is scheduled so callbacks queued by a direct host render (resize,
+/// `Host::render_now`) still run.
 pub(crate) fn after_render(f: impl FnOnce() + 'static) {
-    RT.with(|rt| rt.borrow_mut().post_render.push(Box::new(f)));
+    let schedule = RT.with(|rt| {
+        let mut rt = rt.borrow_mut();
+        rt.post_render.push(Box::new(f));
+        if rt.flushing > 0 || rt.scheduled || rt.hosts.is_empty() {
+            return false;
+        }
+        rt.scheduled = true;
+        true
+    });
+    if schedule {
+        schedule_flush();
+    }
 }
 
-/// Synchronously re-renders dirty hosts (tests, snapshots, window setup).
+/// Synchronously re-renders dirty hosts (tests, snapshots, window setup). A host that is in the
+/// middle of its own render when this runs (a nested request) re-renders right after it.
 pub fn render_now() {
     flush();
 }
 
 fn flush() {
-    let (hosts, anim) = RT.with(|rt| {
+    let start = RT.with(|rt| {
         let mut rt = rt.borrow_mut();
         rt.scheduled = false;
-        if !rt.dirty || rt.flushing {
+        if !rt.dirty {
             return (Vec::new(), None);
         }
         rt.dirty = false;
-        rt.flushing = true;
         rt.hosts.retain(|h| h.upgrade().map(|h| h.is_alive()).unwrap_or(false));
         let anim = if rt.disable_animation { None } else { rt.pending_animation };
         rt.pending_animation = None;
         rt.disable_animation = false;
+        rt.plain_state = false;
         (rt.hosts.iter().filter_map(|h| h.upgrade()).collect::<Vec<_>>(), anim)
     });
-    for h in &hosts {
-        h.render(anim);
+    let (hosts, anim) = start;
+    if !hosts.is_empty() {
+        RT.with(|rt| rt.borrow_mut().flushing += 1);
+        // A failing host render neither skips the others nor leaves the depth raised. Hosts
+        // already mid-render (nested flush) defer themselves (`HostInner::render`).
+        for h in &hosts {
+            crate::guard::contain("ember-ui host render", || h.render(anim));
+        }
+        RT.with(|rt| rt.borrow_mut().flushing -= 1);
     }
-    RT.with(|rt| rt.borrow_mut().flushing = false);
     // Lifecycle callbacks may mutate state → schedules the next pass.
     loop {
         let cbs = RT.with(|rt| std::mem::take(&mut rt.borrow_mut().post_render));
@@ -223,7 +297,7 @@ fn flush() {
             break;
         }
         for cb in cbs {
-            cb();
+            crate::guard::contain("ember-ui after-render callback", cb);
         }
     }
     let again = RT.with(|rt| {
@@ -368,7 +442,9 @@ impl ScrollProxy {
         self.0.borrow_mut().pending = Some((hash_of(&id), anchor, anim));
         let p = self.clone();
         after_render(move || p.apply_pending());
-        invalidate();
+        // The scroll carries its own animation; the pass that lays out the target must not
+        // animate everything else that changed with it.
+        mark_dirty(None);
     }
     pub(crate) fn apply_pending(&self) {
         let (pending, target) = {
@@ -398,7 +474,9 @@ impl Timer {
         Timer::make(delay, false, f)
     }
     fn make(interval: f64, repeats: bool, f: impl Fn() + 'static) -> Timer {
-        let block = RcBlock::new(move |_t: NonNull<NSTimer>| f());
+        let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
+            crate::guard::contain("ember-ui Timer", &f);
+        });
         // SAFETY: block signature matches; timer added to common modes.
         let t = unsafe { NSTimer::timerWithTimeInterval_repeats_block(interval, repeats, &block) };
         unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes) };

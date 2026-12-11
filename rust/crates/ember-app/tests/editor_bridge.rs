@@ -76,6 +76,7 @@ fn main() {
     let ready = Rc::new(Cell::new(false));
     let links: Rc<RefCell<Vec<String>>> = Rc::default();
     let (r, l) = (ready.clone(), links.clone());
+    let make_start = Instant::now();
     let coord = EditorCoordinator::make(
         editor.clone(),
         EditorParent {
@@ -85,6 +86,7 @@ fn main() {
         },
     );
 
+    println!("     EditorCoordinator::make (WKWebView create + config + loadFileURL) on main: {:.1} ms", make_start.elapsed().as_secs_f64() * 1000.0);
     let got_ready = pump_until(Duration::from_secs(20), || ready.get());
     check("ready message received (on_ready called)", got_ready, &mut failures);
     check("controller marked ready", editor.controller().is_ready(), &mut failures);

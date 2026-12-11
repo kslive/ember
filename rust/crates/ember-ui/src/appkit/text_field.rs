@@ -26,6 +26,7 @@ use crate::env::Env;
 use crate::events::{Key, KeyPressResult};
 use crate::font::Font;
 use crate::geometry::{Proposal, Size};
+use crate::guard::contain;
 use crate::native::{NativeCx, NativeSpec, NativeView};
 use crate::state::Binding;
 use crate::view::View;
@@ -56,10 +57,12 @@ define_class!(
 
         #[unsafe(method(resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, _old: NSSize) {
-            let b = self.bounds();
-            for v in self.subviews().iter() {
-                v.setFrame(field_frame(b.size));
-            }
+            contain("FieldHost.resizeSubviewsWithOldSize", || {
+                let b = self.bounds();
+                for v in self.subviews().iter() {
+                    v.setFrame(field_frame(b.size));
+                }
+            });
         }
     }
 );
@@ -88,7 +91,7 @@ define_class!(
     unsafe impl NSControlTextEditingDelegate for FieldDelegate {
         #[unsafe(method(control:textView:doCommandBySelector:))]
         fn do_command(&self, _control: &AnyObject, _tv: &NSTextView, command: Sel) -> bool {
-            self.command(command)
+            contain("FieldDelegate.control:textView:doCommandBySelector:", || self.command(command)).unwrap_or(false)
         }
     }
 
@@ -97,33 +100,39 @@ define_class!(
     impl FieldDelegate {
         #[unsafe(method(controlTextDidChange:))]
         fn text_did_change(&self, n: &NSNotification) {
-            let Some(field) = n.object() else { return };
-            let Ok(field) = field.downcast::<NSTextField>() else { return };
-            let value = field.stringValue().to_string();
-            let binding = self.ivars().text.borrow().clone();
-            if let Some(b) = binding {
-                b.set(value);
-            }
+            contain("FieldDelegate.controlTextDidChange", || {
+                let Some(field) = n.object() else { return };
+                let Ok(field) = field.downcast::<NSTextField>() else { return };
+                let value = field.stringValue().to_string();
+                let binding = self.ivars().text.try_borrow().ok().and_then(|b| b.clone());
+                if let Some(b) = binding {
+                    b.set(value);
+                }
+            });
         }
 
         #[unsafe(method(controlTextDidBeginEditing:))]
         fn did_begin(&self, _n: &NSNotification) {
-            let focused = self.ivars().cx.borrow().focused.clone();
-            if let Some(f) = focused
-                && !f.get()
-            {
-                f.set(true);
-            }
+            contain("FieldDelegate.controlTextDidBeginEditing", || {
+                let focused = self.ivars().cx.try_borrow().ok().and_then(|c| c.focused.clone());
+                if let Some(f) = focused
+                    && !f.get()
+                {
+                    f.set(true);
+                }
+            });
         }
 
         #[unsafe(method(controlTextDidEndEditing:))]
         fn did_end(&self, _n: &NSNotification) {
-            let focused = self.ivars().cx.borrow().focused.clone();
-            if let Some(f) = focused
-                && f.get()
-            {
-                f.set(false);
-            }
+            contain("FieldDelegate.controlTextDidEndEditing", || {
+                let focused = self.ivars().cx.try_borrow().ok().and_then(|c| c.focused.clone());
+                if let Some(f) = focused
+                    && f.get()
+                {
+                    f.set(false);
+                }
+            });
         }
     }
 );
@@ -155,7 +164,7 @@ impl FieldDelegate {
     /// `true` = handled (AppKit must not run the default command).
     fn command(&self, command: Sel) -> bool {
         let Some(key) = command_key(command) else { return false };
-        let cx = self.ivars().cx.borrow().clone();
+        let Ok(cx) = self.ivars().cx.try_borrow().map(|c| c.clone()) else { return false };
         if cx.key_press(key) == KeyPressResult::Handled {
             return true;
         }
@@ -267,9 +276,14 @@ impl NativeSpec for FieldSpec {
             field.setStringValue(&NSString::from_str(&want));
         }
         field.setEnabled(cx.enabled);
+        // `.focused = true` is applied only in the key window: making a field first responder in
+        // a non-key (background/hidden) window spawns the field editor and the input-source
+        // indicator, which takes key and activates the app. Otherwise it stays pending;
+        // `windowDidBecomeKey:` re-renders (window.rs / host) and this update applies it then.
+        // Resigning (`.focused = false`, e.g. Esc in the search field) is safe in any window.
         if let (Some(focused), Some(window)) = (&cx.focused, view.window()) {
             let editing = field.currentEditor().is_some();
-            if focused.get() && !editing {
+            if focused.get() && !editing && window.isKeyWindow() {
                 window.makeFirstResponder(Some(&field));
             } else if !focused.get() && editing {
                 window.makeFirstResponder(None);

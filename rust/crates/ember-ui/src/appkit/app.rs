@@ -12,6 +12,7 @@ use objc2_app_kit::{
 use objc2_foundation::{ns_string, NSNotification, NSObjectProtocol, NSString, NSUserDefaults};
 
 use crate::color::ColorScheme;
+use crate::guard::contain;
 use crate::events::{KeyEquivalent, Modifiers};
 use crate::native::{build_menu, MenuItem};
 
@@ -63,10 +64,12 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationDidFinishLaunching:))]
         fn did_finish_launching(&self, _n: &NSNotification) {
-            let f = self.ivars().on_launch.borrow_mut().take();
-            if let Some(f) = f {
-                f();
-            }
+            contain("AppDelegate.applicationDidFinishLaunching", || {
+                let f = self.ivars().on_launch.borrow_mut().take();
+                if let Some(f) = f {
+                    f();
+                }
+            });
         }
 
         /// SwiftUI apps with a `MenuBarExtra` keep running after the last window closes.
@@ -77,7 +80,8 @@ define_class!(
 
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
-            match self.ivars().cb.should_terminate.as_ref().map(|f| f()) {
+            let reply = contain("AppDelegate.applicationShouldTerminate", || self.ivars().cb.should_terminate.as_ref().map(|f| f()));
+            match reply.flatten() {
                 None | Some(TerminateReply::Now) => NSApplicationTerminateReply::TerminateNow,
                 Some(TerminateReply::Cancel) => NSApplicationTerminateReply::TerminateCancel,
                 Some(TerminateReply::Later) => NSApplicationTerminateReply::TerminateLater,
@@ -87,26 +91,29 @@ define_class!(
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _n: &NSNotification) {
             if let Some(f) = &self.ivars().cb.will_terminate {
-                f();
+                contain("AppDelegate.applicationWillTerminate", f);
             }
         }
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn should_handle_reopen(&self, _app: &NSApplication, visible: bool) -> bool {
-            self.ivars().cb.should_handle_reopen.as_ref().map(|f| f(visible)).unwrap_or(true)
+            match &self.ivars().cb.should_handle_reopen {
+                Some(f) => contain("AppDelegate.applicationShouldHandleReopen", || f(visible)).unwrap_or(true),
+                None => true,
+            }
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
         fn did_become_active(&self, _n: &NSNotification) {
             if let Some(f) = &self.ivars().cb.did_become_active {
-                f();
+                contain("AppDelegate.applicationDidBecomeActive", f);
             }
         }
 
         #[unsafe(method(applicationDidResignActive:))]
         fn did_resign_active(&self, _n: &NSNotification) {
             if let Some(f) = &self.ivars().cb.did_resign_active {
-                f();
+                contain("AppDelegate.applicationDidResignActive", f);
             }
         }
     }

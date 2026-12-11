@@ -26,6 +26,7 @@ use crate::color::Color;
 use crate::env::Env;
 use crate::font::Font;
 use crate::geometry::{Proposal, Size};
+use crate::guard::contain;
 use crate::native::{ActionTarget, MenuItem, NativeCx, NativeSpec, NativeView};
 use crate::state::Binding;
 use crate::view::{IntoView, View};
@@ -48,10 +49,12 @@ define_class!(
 
         #[unsafe(method(resizeSubviewsWithOldSize:))]
         fn resize_subviews(&self, _old: NSSize) {
-            let b = self.bounds();
-            for v in self.subviews().iter() {
-                v.setFrame(menu_button_frame(b.size));
-            }
+            contain("MenuButtonHost.resizeSubviewsWithOldSize", || {
+                let b = self.bounds();
+                for v in self.subviews().iter() {
+                    v.setFrame(menu_button_frame(b.size));
+                }
+            });
         }
     }
 );

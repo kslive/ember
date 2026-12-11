@@ -26,6 +26,7 @@ use support::*;
 
 const SPEED: f64 = 4.0;
 const GIGAAM: &str = "gigaam-v3-rnnt";
+const TINYASR: &str = "tinyasr-en-ru-uk";
 
 fn lab() -> PathBuf {
     std::env::var_os("EMBER_ASR_LAB").map(PathBuf::from).unwrap_or_else(|| "/Users/kslff/ember-rs-lab/Transcription".into())
@@ -91,18 +92,26 @@ fn main() {
     let lab = lab();
     let mic_wav = lab.join("audio/ru16.wav");
     let sys_wav = lab.join("audio/long_ru.wav");
-    if !lab.join("appsupport/models/gigaam").join(GIGAAM).join("tokens.txt").exists() || !mic_wav.exists() || !sys_wav.exists() {
-        println!("test e2e_headless ... skipped (no lab GigaAM model / audio fixtures under {})", lab.display());
+    // `EMBER_E2E_ASR=tinyasr` runs the TinyASR engine (streaming live + file-mode final pass).
+    let tiny = std::env::var("EMBER_E2E_ASR").as_deref() == Ok("tinyasr");
+    let asr_model = if tiny { TINYASR } else { GIGAAM };
+    let model_present = if tiny {
+        ember_asr::tinyasr::installed(&lab.join("appsupport/models/tinyasr").join(TINYASR))
+    } else {
+        lab.join("appsupport/models/gigaam").join(GIGAAM).join("tokens.txt").exists()
+    };
+    if !model_present || !mic_wav.exists() || !sys_wav.exists() {
+        println!("test e2e_headless ... skipped (no lab {asr_model} model / audio fixtures under {})", lab.display());
         return;
     }
     let local = std::env::var("EMBER_E2E_SUMMARY").as_deref() == Ok("local");
-    let out = out_dir().join(if local { "local-4b" } else { "mock-deepseek" });
+    let out = out_dir().join(format!("{}{}", if local { "local-4b" } else { "mock-deepseek" }, if tiny { "-tinyasr" } else { "" }));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).unwrap();
 
     let p = ember_core::prefs::standard();
     p.set_string(keys::LANGUAGE, "ru");
-    p.set_string(keys::WHISPER_MODEL, GIGAAM);
+    p.set_string(keys::WHISPER_MODEL, asr_model);
     p.set_string(keys::EXPORT_FOLDER, &home.join("export").to_string_lossy());
 
     let journal = Journal::default();
@@ -190,6 +199,7 @@ fn main() {
     }
     report += &format!("\n## Summary\n{}\n\n", summary.as_ref().map(|s| s.markdown.as_str()).unwrap_or("<none>"));
     report += &format!("## Export\n{}\n```\n{}\n```\n\n", export.as_ref().map(|p| p.display().to_string()).unwrap_or_default(), exported.clone().unwrap_or_default());
+    report += &format!("## ASR\nengine={asr_model} status={:?}\n\n", model.transcription_status());
     report += &format!("## Notifications\n{}\n\n## DeepSeek requests\n{}\n", platform.notifications().join("\n"), requests.lock().unwrap().len());
     std::fs::write(out.join("report.md"), &report).unwrap();
     for (i, r) in requests.lock().unwrap().iter().enumerate() {

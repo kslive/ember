@@ -18,8 +18,10 @@ pub fn onboarding_dots(active: usize, total: usize, label: Option<&str>) -> View
             Capsule::new()
                 .fill(if i == active { EmberColor::accent() } else { EmberColor::BORDER_STRONG })
                 .frame(FrameSpec::fixed(if i == active { 18.0 } else { 6.0 }, 6.0))
-                .animation(Animation::spring(DOTS_SPRING.0, DOTS_SPRING.1), active)
+                // `.id` inside the `.animation`: the dot's slide in the HStack belongs to the
+                // animated subtree (SwiftUI `ForEach(0..<total, id: \.self)` + `.animation`).
                 .id(i)
+                .animation(Animation::spring(DOTS_SPRING.0, DOTS_SPRING.1), active)
         })
         .collect();
     if let Some(label) = label {

@@ -11,6 +11,7 @@ use objc2_foundation::{NSNotification, NSRectEdge, NSObjectProtocol, NSPoint, NS
 
 use super::app::mtm;
 use crate::geometry::{Edge, Rect, Size};
+use crate::guard::contain;
 
 pub struct PopoverIvars {
     on_close: Rc<dyn Fn()>,
@@ -28,7 +29,8 @@ define_class!(
     unsafe impl NSPopoverDelegate for PopoverObserver {
         #[unsafe(method(popoverDidClose:))]
         fn did_close(&self, _n: &NSNotification) {
-            (self.ivars().on_close)();
+            let f = self.ivars().on_close.clone();
+            contain("PopoverObserver.popoverDidClose", || f());
         }
     }
 );

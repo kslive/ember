@@ -23,6 +23,7 @@ use objc2_web_kit::{
 use super::app::mtm;
 use crate::env::Env;
 use crate::geometry::{Proposal, Size};
+use crate::guard::contain;
 use crate::native::{NativeCx, NativeSpec, NativeView};
 use crate::view::View;
 
@@ -46,7 +47,7 @@ type MessageFn = Box<dyn Fn(&str, serde_json::Value)>;
 
 struct Callbacks {
     on_message: MessageFn,
-    on_did_finish: RefCell<Option<Box<dyn Fn()>>>,
+    on_did_finish: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 pub struct CoordinatorIvars {
@@ -65,19 +66,23 @@ define_class!(
     unsafe impl WKScriptMessageHandler for Coordinator {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _ucc: &WKUserContentController, message: &WKScriptMessage) {
-            // SAFETY: valid message delivered on the main thread.
-            let (name, body) = unsafe { (message.name(), message.body()) };
-            let value = to_json(&body).unwrap_or(serde_json::Value::Null);
-            (self.ivars().cb.on_message)(&name.to_string(), value);
+            contain("WebCoordinator.didReceiveScriptMessage", || {
+                // SAFETY: valid message delivered on the main thread.
+                let (name, body) = unsafe { (message.name(), message.body()) };
+                let value = to_json(&body).unwrap_or(serde_json::Value::Null);
+                let cb = self.ivars().cb.clone();
+                (cb.on_message)(&name.to_string(), value);
+            });
         }
     }
 
     unsafe impl WKNavigationDelegate for Coordinator {
         #[unsafe(method(webView:didFinishNavigation:))]
         fn did_finish(&self, _wv: &WKWebView, _nav: Option<&WKNavigation>) {
-            let cb = self.ivars().cb.clone();
-            if let Some(f) = &*cb.on_did_finish.borrow() {
-                f();
+            // Clone the callback out: it may replace itself or reload the page.
+            let f = self.ivars().cb.on_did_finish.try_borrow().ok().and_then(|f| f.clone());
+            if let Some(f) = f {
+                contain("WebCoordinator.didFinishNavigation", || f());
             }
         }
     }
@@ -166,14 +171,15 @@ impl WebViewController {
         };
         let done = RefCell::new(Some(done));
         let block = RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
-            let Some(done) = done.borrow_mut().take() else { return };
+            let done = done.borrow_mut().take();
+            let Some(done) = done else { return };
             // SAFETY: WebKit passes nil or valid objects.
             let out = match unsafe { (err.as_ref(), res.as_ref()) } {
                 (Some(e), _) => Err(e.localizedDescription().to_string()),
                 (None, Some(r)) => Ok(to_json(r).unwrap_or(serde_json::Value::Null)),
                 (None, None) => Ok(serde_json::Value::Null),
             };
-            done(out);
+            contain("WebViewController.evaluate_js completion", || done(out));
         });
         // SAFETY: block signature matches `void (^)(id, NSError *)`.
         unsafe { self.web.evaluateJavaScript_completionHandler(&js, Some(&block)) };
@@ -181,13 +187,16 @@ impl WebViewController {
 
     /// `webView(_:didFinish:)`.
     pub fn on_did_finish(&self, f: impl Fn() + 'static) {
-        *self.coordinator.ivars().cb.on_did_finish.borrow_mut() = Some(Box::new(f));
+        *self.coordinator.ivars().cb.on_did_finish.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Makes the web view first responder (`sageFocus` needs the view focused first).
-    pub fn focus(&self) {
-        if let Some(w) = self.web.window() {
-            w.makeFirstResponder(Some(&self.web));
+    /// Makes the web view first responder (`sageFocus` needs the view focused first) — only when
+    /// its window is already key (focusing in a background window activates the app). Returns
+    /// whether focus was applied; callers retry after the window becomes key.
+    pub fn focus(&self) -> bool {
+        match self.web.window() {
+            Some(w) if w.isKeyWindow() => w.makeFirstResponder(Some(&self.web)),
+            _ => false,
         }
     }
 

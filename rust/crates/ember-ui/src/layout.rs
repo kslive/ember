@@ -60,6 +60,7 @@ const K_BODY: u64 = 0xB0;
 const K_SCROLL: u64 = 0x5C;
 const K_IDBOX: u64 = 0x1D;
 const K_ROW: u64 = 0x20;
+const K_ANIM: u64 = 0xA4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct EdgeSet {
@@ -136,9 +137,52 @@ struct PCtx {
     button_style: Option<ButtonStyle>,
     text_selection: bool,
     space_origin: Point,
+    /// Inside a scroll document: the rect (document coordinates) lazy stacks lay rows out in.
+    window: Option<Rect>,
+    /// Key of the innermost enclosing scroll view: rects are in its document's coordinates.
+    scroll: Option<u64>,
+    /// `(node key, n)`: the n-th `.animation` modifier met while descending this node's modifier
+    /// chain from the outside — its value slot, stable whatever the wrapped content is.
+    anim_slot: (u64, u64),
 }
 
 type SizeKey = (usize, usize, u64, u64, u64);
+
+/// Last measured size of a `LazyVStack` row (persistent across renders, `Host`-owned).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LazyRow {
+    /// Cross-axis proposal it was measured with (`f64::to_bits`).
+    cross: u64,
+    size: Size,
+    /// Render it was measured in (rows in the visible window are re-measured once per render).
+    measured: u64,
+    /// Render it was last used in (eviction).
+    used: u64,
+}
+
+pub(crate) struct LazyRows {
+    rows: HashMap<u64, LazyRow>,
+    frame: u64,
+}
+
+impl Default for LazyRows {
+    fn default() -> Self {
+        LazyRows { rows: HashMap::new(), frame: 1 }
+    }
+}
+
+impl LazyRows {
+    /// Starts a render.
+    pub fn begin(&mut self) {
+        self.frame += 1;
+    }
+
+    /// Ends a render: rows of lists no longer laid out are forgotten.
+    pub fn end(&mut self) {
+        let f = self.frame;
+        self.rows.retain(|_, r| r.used == f);
+    }
+}
 
 pub(crate) struct LayoutCx<'a> {
     pub scopes: &'a mut ScopeStore,
@@ -154,6 +198,18 @@ pub(crate) struct LayoutCx<'a> {
     lifecycle: Vec<(u64, Lifecycle)>,
     popovers: Vec<PopoverReq>,
     shortcuts: Vec<Shortcut>,
+    /// Visible rect (document coordinates) of each mounted scroll view, by scroll node key, at
+    /// the start of this render: `LazyVStack` rows outside it (± a screen) are not laid out.
+    pub scroll_windows: HashMap<u64, Rect>,
+    /// `.id`s of lazy rows skipped this frame with their document rects (`ScrollProxy`).
+    lazy_ids: Vec<(u64, Rect)>,
+    /// Row sizes of lazy stacks from earlier renders: rows outside the visible window keep their
+    /// last measured height (also across width changes — SwiftUI's estimate) instead of being
+    /// measured again; `None` (snapshots, tests) measures every row.
+    pub lazy_rows: Option<&'a mut LazyRows>,
+    /// End (main axis, document coordinates) of the enclosing scroll view's lazy window while its
+    /// content is sized/placed: never-measured lazy rows beyond it are estimated.
+    lazy_window_end: Option<f64>,
 }
 
 impl<'a> LayoutCx<'a> {
@@ -172,7 +228,36 @@ impl<'a> LayoutCx<'a> {
             lifecycle: Vec::new(),
             popovers: Vec::new(),
             shortcuts: Vec::new(),
+            scroll_windows: HashMap::new(),
+            lazy_ids: Vec::new(),
+            lazy_rows: None,
+            lazy_window_end: None,
         }
+    }
+
+    /// Size of lazy row `k` for proposal `cp`: the cached estimate unless `fresh` (a row about to
+    /// be built) or never measured.
+    fn lazy_row_size(&mut self, v: &View, k: u64, env: &Rc<Env>, axis: Axis, cp: Proposal, fresh: bool) -> Size {
+        let cross = cp.along(axis.other()).unwrap_or(f64::NAN).to_bits();
+        if let Some(cache) = self.lazy_rows.as_deref_mut() {
+            let frame = cache.frame;
+            if let Some(r) = cache.rows.get_mut(&k) {
+                r.used = frame;
+                let current = r.measured == frame && r.cross == cross;
+                if !fresh || current {
+                    // Estimate: the main-axis extent last measured; the cross axis as proposed.
+                    let main = r.size.along(axis);
+                    let other = cp.along(axis.other()).unwrap_or(r.size.along(axis.other()));
+                    return if current { r.size } else { Size::from_axis(axis, main, other) };
+                }
+            }
+        }
+        let size = self.child_size_in_stack(v, k, env, axis, cp);
+        if let Some(cache) = self.lazy_rows.as_deref_mut() {
+            let frame = cache.frame;
+            cache.rows.insert(k, LazyRow { cross, size, measured: frame, used: frame });
+        }
+        size
     }
 
     fn derive_env(&mut self, env: &Rc<Env>, m: &Rc<dyn Fn(&mut Env)>) -> Rc<Env> {
@@ -296,7 +381,17 @@ impl<'a> LayoutCx<'a> {
             Node::Scroll(s) => {
                 let ck = child_key(key, K_SCROLL);
                 let cp = Proposal::from_axis(s.axis, None, p.along(s.axis.other()));
+                // Same lazy window as placement (visible rect ± one viewport; top when never
+                // shown), so sizing the scroll view measures only the rows near it.
+                let viewport = p.along(s.axis).filter(|v| v.is_finite()).unwrap_or(0.0);
+                let start = self.scroll_windows.get(&key).map(|v| match s.axis {
+                    Axis::Vertical => v.min_y(),
+                    Axis::Horizontal => v.min_x(),
+                });
+                let end = start.unwrap_or(0.0) + viewport + viewport.max(200.0);
+                let outer_end = self.lazy_window_end.replace(end);
                 let cs = self.size(&s.content, ck, env, cp);
+                self.lazy_window_end = outer_end;
                 let main = p.along(s.axis).unwrap_or(cs.along(s.axis));
                 Size::from_axis(s.axis, main, cs.along(s.axis.other()))
             }
@@ -480,9 +575,28 @@ impl<'a> LayoutCx<'a> {
         let mut sizes = vec![(Size::ZERO, Proposal::UNSPECIFIED); n];
         let main = p.along(axis);
         let Some(main) = main else {
+            // Lazy rows past the visible window that were never measured get the mean extent of
+            // the rows measured so far (SwiftUI estimates them too); they are measured for real
+            // when scrolled near.
+            let estimate_past = if s.lazy && self.lazy_rows.is_some() { self.lazy_window_end } else { None };
+            let (mut acc, mut sum, mut count) = (0.0, 0.0, 0usize);
             for (i, (k, v)) in ch.iter().enumerate() {
                 let cp = Proposal::from_axis(axis, None, cross);
-                sizes[i] = (self.child_size_in_stack(v, *k, env, axis, cp), cp);
+                let size = if !s.lazy {
+                    self.child_size_in_stack(v, *k, env, axis, cp)
+                } else if let Some(end) = estimate_past
+                    && acc > end
+                    && count > 0
+                    && !self.lazy_rows.as_deref().is_some_and(|c| c.rows.contains_key(k))
+                {
+                    Size::from_axis(axis, sum / count as f64, cross.unwrap_or(0.0))
+                } else {
+                    self.lazy_row_size(v, *k, env, axis, cp, false)
+                };
+                acc += size.along(axis) + spacings.get(i).copied().unwrap_or(0.0);
+                sum += size.along(axis);
+                count += 1;
+                sizes[i] = (size, cp);
             }
             return sizes;
         };
@@ -854,6 +968,9 @@ impl<'a> LayoutCx<'a> {
             button_style: None,
             text_selection: false,
             space_origin: Point::ZERO,
+            window: None,
+            scroll: None,
+            anim_slot: (u64::MAX, 0),
         };
         let mut children = Vec::new();
         self.place(root, key, &env, Rect::from_origin_size(o, s), p, &ctx, &mut children);
@@ -861,6 +978,7 @@ impl<'a> LayoutCx<'a> {
         root_node.children = children;
         crate::render::distribute_shadows(&mut root_node);
         let frame = Frame { root: root_node, lifecycle: std::mem::take(&mut self.lifecycle), popovers: std::mem::take(&mut self.popovers), shortcuts: std::mem::take(&mut self.shortcuts), ideal_size: ideal };
+        crate::text::end_layout_pass();
         (frame, std::mem::take(&mut self.anim_values))
     }
 
@@ -889,7 +1007,7 @@ impl<'a> LayoutCx<'a> {
             Node::Empty | Node::Spacer(_) => {}
             Node::Text(t) => {
                 let l = self.text_layout(t, env, p);
-                out.push(self.leaf(key, ctx, r, RKind::Text { layout: l, crossfade: env.content_transition_opacity, selectable: ctx.text_selection }));
+                out.push(self.leaf(key, ctx, r, RKind::Text { layout: l, selectable: ctx.text_selection }));
             }
             Node::Shape(sv) => {
                 out.push(self.leaf(key, ctx, r, RKind::Shape { shape: sv.shape.clone(), draw: sv.draw.clone(), trim: sv.trim, fg: env.foreground_paint() }));
@@ -914,12 +1032,40 @@ impl<'a> LayoutCx<'a> {
             }
             Node::Stack(s) => {
                 let ch = self.stack_children(s, key);
-                let rects = self.stack_layout_p(s, &ch, env, p, r.size);
+                let mut rects = self.stack_layout_p(s, &ch, env, p, r.size);
+                if s.lazy
+                    && let Some(win) = ctx.window
+                    && self.lazy_rows.is_some()
+                {
+                    // Rows about to be built are measured for this render (others keep their
+                    // estimate); a changed extent re-places the stack.
+                    let mut changed = false;
+                    for (i, (k, cv)) in ch.iter().enumerate() {
+                        let (rr, cp) = rects[i];
+                        if rr.offset(r.origin.x, r.origin.y).intersects(&win) {
+                            let fresh = self.lazy_row_size(cv, *k, env, s.axis, cp, true);
+                            changed |= fresh.along(s.axis) != rr.size.along(s.axis);
+                        }
+                    }
+                    if changed {
+                        rects = self.stack_layout_p(s, &ch, env, p, r.size);
+                    }
+                }
                 let start = out.len();
                 for (i, (k, cv)) in ch.iter().enumerate() {
                     let (rr, cp) = rects[i];
                     let cr = rr.offset(r.origin.x, r.origin.y);
                     if s.lazy {
+                        // SwiftUI `LazyVStack` inside a scroll view: only rows near the visible
+                        // window are built; the rest keep their measured slot.
+                        if let Some(win) = ctx.window
+                            && !cr.intersects(&win)
+                        {
+                            if let Some(id) = explicit_id(cv) {
+                                self.lazy_ids.push((id, cr));
+                            }
+                            continue;
+                        }
                         let (mut row, rctx) = self.container(child_key(*k, K_ROW), ctx, cr);
                         let mut rc = Vec::new();
                         self.place(cv, *k, env, cr, cp, &rctx, &mut rc);
@@ -949,6 +1095,23 @@ impl<'a> LayoutCx<'a> {
             Node::Scroll(s) => {
                 let ck = child_key(key, K_SCROLL);
                 let cp = Proposal::from_axis(s.axis, None, Some(r.size.along(s.axis.other())));
+                // Lazy rows are laid out within the visible rect (last frame's scroll offset; top
+                // on first layout) ± one viewport, so scrolling has rows ready before they show.
+                let visible = self.scroll_windows.get(&key).copied().unwrap_or(Rect::from_origin_size(Point::ZERO, r.size));
+                let window = match s.axis {
+                    Axis::Vertical => {
+                        let m = r.size.height.max(200.0);
+                        Rect::new(-1e9, visible.min_y() - m, 2e9, visible.height() + 2.0 * m)
+                    }
+                    Axis::Horizontal => {
+                        let m = r.size.width.max(200.0);
+                        Rect::new(visible.min_x() - m, -1e9, visible.width() + 2.0 * m, 2e9)
+                    }
+                };
+                let outer_end = self.lazy_window_end.replace(match s.axis {
+                    Axis::Vertical => window.max_y(),
+                    Axis::Horizontal => window.max_x(),
+                });
                 let cs = self.size(&s.content, ck, env, cp);
                 let content_size = match s.axis {
                     Axis::Vertical => Size::new(r.size.width.max(cs.width), cs.height),
@@ -961,13 +1124,18 @@ impl<'a> LayoutCx<'a> {
                 };
                 let mut doc_ctx = ctx.clone();
                 doc_ctx.origin = Point::ZERO;
+                doc_ctx.window = Some(window);
+                doc_ctx.scroll = Some(key);
                 let mut doc = RNode::new(ck, Rect::from_origin_size(Point::ZERO, content_size), RKind::Group);
                 doc.anim = ctx.anim;
                 let mut dc = Vec::new();
+                let ids_from = self.lazy_ids.len();
                 self.place(&s.content, ck, env, Rect::from_origin_size(cross_off, cs), cp, &doc_ctx, &mut dc);
+                self.lazy_window_end = outer_end;
+                let lazy_ids = self.lazy_ids.split_off(ids_from);
                 sort_z(&mut dc);
                 doc.children = dc;
-                let rs = RScroll { axis: s.axis, shows_indicators: s.shows_indicators, content_size, content: Rc::new(doc), proxy: s.proxy.clone() };
+                let rs = RScroll { axis: s.axis, shows_indicators: s.shows_indicators, content_size, content: Rc::new(doc), proxy: s.proxy.clone(), window, lazy_ids };
                 out.push(self.leaf(key, ctx, r, RKind::Scroll(Box::new(rs))));
             }
             Node::Geometry(f) => {
@@ -1168,9 +1336,18 @@ impl<'a> LayoutCx<'a> {
                 self.place(c, key, env, r, p, &nc, out);
             }
             Modifier::Animation(a, value) => {
-                let prev = self.prev_anim_values.get(&key).copied();
-                self.anim_values.insert(key, *value);
+                // One slot per `.animation` modifier: chained ones on the same view (shell:
+                // `.animation(_, lang)…animation(_, toast)`) share the node key, and a shared slot
+                // made each see the other's value as "changed" — every render animated. The slot
+                // is the modifier's rank counted from the OUTSIDE of the chain: counting the
+                // wrapped content's depth changed the slot whenever the content swapped structure
+                // (AppShell dialogs: EmptyView ↔ dialog.transition(..)), so that change never animated.
+                let idx = if ctx.anim_slot.0 == key { ctx.anim_slot.1 + 1 } else { 0 };
+                let ak = child_key(key, K_ANIM ^ (idx << 16));
+                let prev = self.prev_anim_values.get(&ak).copied();
+                self.anim_values.insert(ak, *value);
                 let mut nc = ctx.clone();
+                nc.anim_slot = (key, idx);
                 if prev.is_some() && prev != Some(*value) {
                     nc.anim = *a;
                 }
@@ -1197,10 +1374,28 @@ impl<'a> LayoutCx<'a> {
                 self.place(c, key, env, r, p, ctx, out);
             }
             Modifier::Popover(b, edge, content) => {
-                self.popovers.push(PopoverReq { key, presented: b.clone(), edge: *edge, content: content.clone(), anchor: r, scheme: env.color_scheme });
+                self.popovers.push(PopoverReq { key, presented: b.clone(), edge: *edge, content: content.clone(), anchor: r, scroll: ctx.scroll, scheme: env.color_scheme });
                 self.place(c, key, env, r, p, ctx, out);
             }
-            Modifier::AccessibilityHidden(_) | Modifier::AccessibilityLabel(_) | Modifier::Equatable(_) => self.place(c, key, env, r, p, ctx, out),
+            Modifier::Equatable(_) => self.place(c, key, env, r, p, ctx, out),
+            // Accessibility marks the nodes the content produced (no container: no layer, no
+            // geometry change). Hidden hides their subtrees; the outermost label wins (SwiftUI).
+            Modifier::AccessibilityHidden(h) => {
+                let start = out.len();
+                self.place(c, key, env, r, p, ctx, out);
+                if *h {
+                    for n in &mut out[start..] {
+                        n.ax_hidden = true;
+                    }
+                }
+            }
+            Modifier::AccessibilityLabel(l) => {
+                let start = out.len();
+                self.place(c, key, env, r, p, ctx, out);
+                for n in &mut out[start..] {
+                    n.ax_label = Some(l.clone());
+                }
+            }
             Modifier::Id(id) => {
                 let k = child_key(key, *id);
                 // The container needs its own key: the content keeps `k` as its identity.
@@ -1278,7 +1473,10 @@ impl<'a> LayoutCx<'a> {
                 }
                 nctx.space_origin = r.origin;
                 let mut ch = Vec::new();
-                self.place(c, key, env, r, p, &nctx, &mut ch);
+                // Matched geometry: the content's identity follows the shared id too, so the one
+                // element moves between positions instead of fading out at one and in at the other.
+                let base = if n.matched.is_some() { child_key(n.key, K_BODY) } else { key };
+                self.place(c, base, env, r, p, &nctx, &mut ch);
                 sort_z(&mut ch);
                 n.children = ch;
                 out.push(n);
@@ -1344,6 +1542,18 @@ fn sort_z(nodes: &mut [RNode]) {
     if nodes.iter().any(|n| n.z != 0.0) {
         nodes.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap_or(std::cmp::Ordering::Equal));
     }
+}
+
+/// The outermost `.id(…)` of `v` (a lazy row's `ScrollProxy` target), if any.
+fn explicit_id(v: &View) -> Option<u64> {
+    let mut cur = v;
+    while let Node::Modified(c, m) = cur.node() {
+        if let Modifier::Id(id) = m {
+            return Some(*id);
+        }
+        cur = c;
+    }
+    None
 }
 
 /// Proposal a flexible frame forwards to its child in one dimension.
@@ -1522,5 +1732,49 @@ mod tests {
         let rects = cx.stack_layout(s, &ch, &env, Size::new(260.0, 24.0));
         assert_eq!(rects[1].size.width, 50.0);
         assert!((rects[0].size.width - 106.0).abs() <= 1.0, "{:?}", rects);
+    }
+
+    /// Chained `.animation(_, a).animation(_, b)` on one view: unchanged values never animate
+    /// (each modifier keeps its own previous value), a changed one animates only its subtree.
+    #[test]
+    fn chained_animation_modifiers_track_values_separately() {
+        crate::font::register_ember_fonts().unwrap();
+        fn any_anim(n: &RNode) -> bool {
+            n.anim.is_some() || n.children.iter().any(any_anim)
+        }
+        let mk = |a: u64, b: u64| {
+            Rectangle::new()
+                .frame(FrameSpec::fixed(10.0, 10.0))
+                .animation(Animation::ease_in_out(0.3), a)
+                .animation(Animation::spring(0.4, 0.85), b)
+        };
+        let env = Rc::new(Env::new(ColorScheme::Dark));
+        let mut scopes = ScopeStore::default();
+        let mut prev = HashMap::new();
+        let mut frame = |v: View, prev: &mut HashMap<u64, u64>| {
+            let cx = LayoutCx::new(&mut scopes, prev, None, 2.0);
+            let (f, values) = cx.run(&v, env.clone(), Size::new(100.0, 100.0), None);
+            *prev = values;
+            f.root
+        };
+        frame(mk(1, 2), &mut prev);
+        assert!(!any_anim(&frame(mk(1, 2), &mut prev)), "unchanged values must not animate");
+        assert!(!any_anim(&frame(mk(1, 2), &mut prev)));
+        assert!(any_anim(&frame(mk(1, 3), &mut prev)), "a changed value animates");
+        assert!(!any_anim(&frame(mk(1, 3), &mut prev)));
+        // The wrapped content swaps structure with the value (AppShell dialogs: nothing ↔ a
+        // dialog with a transition): the slot must not move, so the first change animates.
+        let swap = |on: bool| {
+            let content = if on {
+                Rectangle::new().frame(FrameSpec::fixed(10.0, 10.0)).transition(crate::animation::Transition::opacity())
+            } else {
+                EmptyView::new().into_view()
+            };
+            content.animation(Animation::ease_in_out(0.18), on).animation(Animation::ease_in_out(0.18), 7u8)
+        };
+        frame(swap(false), &mut prev);
+        assert!(!any_anim(&frame(swap(false), &mut prev)));
+        assert!(any_anim(&frame(swap(true), &mut prev)), "insertion under a changed value animates");
+        assert!(!any_anim(&frame(swap(true), &mut prev)));
     }
 }

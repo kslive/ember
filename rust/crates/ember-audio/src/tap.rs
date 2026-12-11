@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -118,6 +118,10 @@ struct Shared {
     on_live_samples: Mutex<Option<OnLiveSamples>>,
     /// Debounce generation of `rebuildWork` (cancel = bump).
     rebuild_gen: AtomicU64,
+    /// The current build's IOProc has run at least once (the tap left "waiting for writers").
+    io_started: AtomicBool,
+    /// IO cycles since `start` (diagnostic logging of the first cycles).
+    io_cycles: AtomicU64,
 }
 
 pub struct SystemAudioTap {
@@ -157,6 +161,8 @@ impl SystemAudioTap {
                 on_level: Mutex::new(None),
                 on_live_samples: Mutex::new(None),
                 rebuild_gen: AtomicU64::new(0),
+                io_started: AtomicBool::new(false),
+                io_cycles: AtomicU64::new(0),
             }),
             rebuild_queue: DispatchQueue::new("com.kslff.ember.systemtap", None),
             listener_block: None,
@@ -185,6 +191,7 @@ impl SystemAudioTap {
         let canonical = canonical_format()?;
         let file = AudioFile::create(url, &canonical).map_err(TapError::Message)?;
         *self.shared.file.lock().unwrap() = Some(file);
+        self.shared.io_cycles.store(0, Ordering::SeqCst);
         self.url = Some(url.to_path_buf());
         {
             let mut st = self.shared.state.lock().unwrap();
@@ -213,6 +220,45 @@ impl SystemAudioTap {
         let mut st = self.shared.state.lock().unwrap();
         teardown_core_audio(&mut st);
         *self.shared.file.lock().unwrap() = None;
+    }
+
+    /// True while the tap is built but its IOProc has never run. A global tap aggregate with
+    /// `tapautostart` stays pending in coreaudiod ("Starting tap after waiting for writers")
+    /// until some process plays audio.
+    pub fn is_waiting_for_writers(&self) -> bool {
+        let st = self.shared.state.lock().unwrap();
+        st.proc_id.is_some() && !self.shared.io_started.load(Ordering::SeqCst)
+    }
+
+    /// Runs `f` (an IO start elsewhere in this process — the AUHAL mic) with a pending tap
+    /// temporarily torn down, then rebuilds it into the same file.
+    ///
+    /// Why (observed on macOS 26, not in the Swift code): while this process owns a pending
+    /// tap, coreaudiod defers the start of any other IO context of the process until the tap
+    /// starts or a ~30 s HAL timeout, so `AudioOutputUnitStart` blocks that long and the mic
+    /// misses audio. A pending tap has delivered nothing, so tearing it down loses no data.
+    /// A running tap is left untouched.
+    pub fn while_not_waiting<R>(&self, f: impl FnOnce() -> R) -> R {
+        let suspended = {
+            let mut st = self.shared.state.lock().unwrap();
+            let waiting =
+                st.proc_id.is_some() && !st.is_building && !self.shared.io_started.load(Ordering::SeqCst);
+            if waiting {
+                // `is_building` also keeps a debounced output-change rebuild out meanwhile.
+                st.is_building = true;
+                teardown_core_audio(&mut st);
+            }
+            waiting
+        };
+        let r = f();
+        if suspended {
+            let mut st = self.shared.state.lock().unwrap();
+            st.is_building = false;
+            if self.shared.file.lock().unwrap().is_some() {
+                let _ = build_core_audio(&self.shared, &mut st);
+            }
+        }
+        r
     }
 
     fn install_output_listener(&mut self) {
@@ -384,12 +430,15 @@ fn build_core_audio_body(shared: &Arc<Shared>, st: &mut CoreState) -> Result<(),
     )?;
     st.proc_id = pid;
     st.io_block = Some(block);
+    shared.io_started.store(false, Ordering::SeqCst);
     check(unsafe { AudioDeviceStart(st.aggregate_id, pid) }, "device start")?;
     Ok(())
 }
 
 /// One HAL IO cycle (SystemAudioTap.swift:153-189).
 fn io_cycle(shared: &Shared, rt: &Mutex<TapRt>, input: NonNull<AudioBufferList>, ts: &AudioTimeStamp) {
+    shared.io_started.store(true, Ordering::Relaxed);
+    let cycle = shared.io_cycles.fetch_add(1, Ordering::Relaxed);
     let Ok(rt) = rt.lock() else { return };
     let Some(converter) = rt.converter.as_ref() else { return };
     let Some(in_buf) = (unsafe { PcmBuffer::no_copy(&rt.tap_format, input) }) else { return };
@@ -414,6 +463,8 @@ fn io_cycle(shared: &Shared, rt: &Mutex<TapRt>, input: NonNull<AudioBufferList>,
         f(AudioLevel::meter(AudioLevel::rms(ch)));
     }
     let emit = shared.on_live_samples.lock().unwrap().clone();
+    let diag = crate::should_log_cycle(cycle);
+    let mut live_n = None;
     if let (Some(lc), Some(emit)) = (rt.live_converter.as_ref(), emit) {
         let r2 = rt.live16k.sample_rate() / rt.tap_format.sample_rate();
         let cap2 = (frames * r2 + 16.0) as u32;
@@ -423,8 +474,21 @@ fn io_cycle(shared: &Shared, rt: &Mutex<TapRt>, input: NonNull<AudioBufferList>,
             && let Some(ch2) = out16.channel(0)
             && !ch2.is_empty()
         {
+            if diag {
+                live_n = Some(crate::level_summary(ch2));
+            }
             emit(ch2.to_vec(), host);
         }
+    }
+    if diag {
+        crate::logger("audio").notice(&format!(
+            "system cycle #{cycle}: tap {}ch {}Hz frames={} | 48k {} | 16k {}",
+            rt.tap_format.channel_count(),
+            rt.tap_format.sample_rate(),
+            frames,
+            out.channel(0).map(crate::level_summary).unwrap_or_default(),
+            live_n.unwrap_or_default(),
+        ));
     }
 }
 
@@ -472,5 +536,14 @@ mod tests {
         let entry: Retained<NSDictionary> = taps.objectAtIndex(0).downcast().unwrap();
         assert_eq!(entry.count(), 2);
         assert!(is_available());
+    }
+
+    /// Without a built tap `while_not_waiting` just runs the closure (no CoreAudio calls).
+    #[test]
+    fn while_not_waiting_without_tap() {
+        let tap = SystemAudioTap::new();
+        assert!(!tap.is_waiting_for_writers());
+        assert_eq!(tap.while_not_waiting(|| 7), 7);
+        assert!(!tap.is_running());
     }
 }

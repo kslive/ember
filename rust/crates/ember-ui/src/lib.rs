@@ -2,6 +2,7 @@
 //!
 //! Contract: `crates/ember-ui/API.md`. Parity notes: `crates/ember-ui/PORTING_NOTES.md`.
 
+pub(crate) mod accessibility;
 pub mod animation;
 pub mod appkit;
 pub mod canvas;
@@ -10,6 +11,7 @@ pub mod env;
 pub mod events;
 pub mod font;
 pub mod geometry;
+pub mod guard;
 pub(crate) mod gfx;
 pub mod host;
 pub mod layout;
@@ -22,6 +24,7 @@ pub(crate) mod rtree;
 pub mod shape;
 pub mod snapshot;
 pub mod state;
+pub mod testing;
 pub mod text;
 pub mod view;
 

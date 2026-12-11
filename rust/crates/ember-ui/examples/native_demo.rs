@@ -348,7 +348,7 @@ fn launch() {
         "overlay all Spaces + fullScreenAuxiliary + stationary + ignoresCycle",
     );
     check(p.sharingType() == NSWindowSharingType::None, "overlay sharingType none");
-    check(!p.hidesOnDeactivate() && p.isFloatingPanel() && p.becomesKeyOnlyIfNeeded() && !p.isOpaque(), "overlay panel flags");
+    check(!p.hidesOnDeactivate() && !p.canHide() && p.isFloatingPanel() && p.becomesKeyOnlyIfNeeded() && !p.isOpaque(), "overlay panel flags (incl. canHide = false)");
     let visible = std::env::var("NATIVE_DEMO_VISIBLE").is_ok();
     panel.set_pin(default_pin());
     panel.follow_host(&overlay_host);
@@ -507,7 +507,14 @@ fn controls_phase(d: Rc<Demo>) {
         unsafe { nsapp.sendAction_to_from(item.action().unwrap(), item.target().as_deref(), Some(&item)) };
         check(d.model.get() == "deepseek-reasoner", "Menu item action → state");
     }
-    check(find::<NSProgressIndicator>(&content).len() == 1, "ProgressView spinner → NSProgressIndicator");
+    let spinners = find::<NSProgressIndicator>(&content);
+    check(spinners.len() == 1, "ProgressView spinner → NSProgressIndicator");
+    if let Some(s) = spinners.first() {
+        // SAFETY: NSAccessibility getters.
+        let (value, enabled): (Option<Retained<AnyObject>>, bool) = unsafe { (msg_send![&**s, accessibilityValue], msg_send![&**s, isAccessibilityEnabled]) };
+        let zero = value.and_then(|v| v.downcast::<objc2_foundation::NSNumber>().ok()).is_some_and(|n| n.intValue() == 0);
+        check(zero && enabled, "spinner AX value 0, enabled (SwiftUI parity)");
+    }
 
     // .help tooltip (owner callback of the host view)
     let tip: Retained<NSString> = unsafe {

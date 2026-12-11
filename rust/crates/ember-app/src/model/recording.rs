@@ -191,6 +191,7 @@ impl AppModel {
             inner.recording_started_at = Some(now);
             inner.recording_calendar_title = title;
         }
+        log().notice(&format!("recording started (auto={auto}, engine={})", SettingsStore::current_whisper_model_id()));
         self.start_live_loop(&id);
         self.sync_live_overlay();
         self.notify("Recording started", "Запись началась", "开始录音");
@@ -234,7 +235,11 @@ impl AppModel {
         let id = meeting_id.to_string();
         let loop_cancel = cancel.clone();
         let task = runtime::spawn(async move {
-            run_blocking("live", move || asr.run_live_loop(host, &id, &loop_cancel)).await;
+            let started = std::time::Instant::now();
+            let lid = id.clone();
+            run_blocking("live", move || asr.run_live_loop(host, &lid, &loop_cancel)).await;
+            ember_platform::log::Logger::new("live")
+                .notice(&format!("live loop ended after {:.1}s", started.elapsed().as_secs_f64()));
         });
         let mut inner = self.inner.borrow_mut();
         inner.live_task = Some(task);
@@ -301,7 +306,7 @@ impl AppModel {
         let (mic, system) = self.recorder.stop();
         let elapsed = self.recorder.elapsed();
         if discard_if_phantom && self.inner.borrow().auto_started && elapsed < PHANTOM_AUTO_SECONDS {
-            log().info(&format!("phantom auto session ({elapsed:.1}s) — discarded"));
+            log().notice(&format!("phantom auto session ({elapsed:.1}s) — discarded"));
             for f in [&mic, &system].into_iter().flatten() {
                 let _ = std::fs::remove_file(f);
             }
@@ -319,6 +324,14 @@ impl AppModel {
         }
         let mic_samples = self.recorder.live_samples();
         let system_samples = self.recorder.system_samples();
+        log().notice(&format!(
+            "stop: elapsed={elapsed:.1}s live rows={} files mic={} system={} 16k mic={:.1}s system={:.1}s",
+            live_final.len(),
+            mic.is_some(),
+            system.is_some(),
+            mic_samples.len() as f64 / 16000.0,
+            system_samples.len() as f64 / 16000.0
+        ));
         let (id, calendar_title, started_at) = {
             let mut inner = self.inner.borrow_mut();
             let id = inner.recording_id.clone().unwrap_or_else(ember_core::models::new_uuid_string);

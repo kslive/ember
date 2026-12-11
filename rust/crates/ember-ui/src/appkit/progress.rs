@@ -4,13 +4,38 @@
 use std::rc::Rc;
 
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{define_class, msg_send, MainThreadOnly};
 use objc2_app_kit::{NSControlSize, NSProgressIndicator, NSProgressIndicatorStyle, NSView};
+use objc2_foundation::NSNumber;
 
 use super::app::mtm;
 use crate::env::{ControlSize, Env};
 use crate::geometry::{Proposal, Size};
+use crate::guard::contain;
 use crate::native::{NativeCx, NativeSpec, NativeView};
 use crate::view::View;
+
+define_class!(
+    /// Accessibility parity with SwiftUI's `ProgressView()`: AppKit's indeterminate spinner reports
+    /// AX value 1 and disabled, SwiftUI's reports value 0 and enabled.
+    #[unsafe(super(NSProgressIndicator, NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EmberUISpinner"]
+    pub struct Spinner;
+
+    impl Spinner {
+        #[unsafe(method_id(accessibilityValue))]
+        fn accessibility_value(&self) -> Option<Retained<AnyObject>> {
+            contain("Spinner.accessibilityValue", || Retained::into_super(Retained::into_super(Retained::into_super(NSNumber::new_i32(0)))))
+        }
+
+        #[unsafe(method(isAccessibilityEnabled))]
+        fn is_accessibility_enabled(&self) -> bool {
+            true
+        }
+    }
+);
 
 fn ns_control_size(c: ControlSize) -> NSControlSize {
     match c {
@@ -38,11 +63,12 @@ impl NativeSpec for SpinnerSpec {
         "ember.progress.spinner"
     }
     fn make(&self, cx: &NativeCx) -> Retained<NSView> {
-        let p = NSProgressIndicator::new(mtm());
+        // SAFETY: NSView designated initializer.
+        let p: Retained<Spinner> = unsafe { msg_send![Spinner::alloc(mtm()), init] };
         p.setStyle(NSProgressIndicatorStyle::Spinning);
         p.setIndeterminate(true);
         p.setDisplayedWhenStopped(false);
-        let v: Retained<NSView> = Retained::into_super(p);
+        let v: Retained<NSView> = Retained::into_super(Retained::into_super(p));
         self.update(&v, cx);
         v
     }

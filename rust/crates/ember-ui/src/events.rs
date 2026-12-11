@@ -316,7 +316,9 @@ impl KeyMonitor {
         let block = RcBlock::new(move |ev: NonNull<NSEvent>| -> *mut NSEvent {
             // SAFETY: AppKit passes a valid event.
             let e = unsafe { ev.as_ref() };
-            if f(&KeyEvent::from_ns(e)) { std::ptr::null_mut() } else { ev.as_ptr() }
+            // A panicking handler passes the event through.
+            let swallow = crate::guard::contain("KeyMonitor.keyDown", || f(&KeyEvent::from_ns(e))).unwrap_or(false);
+            if swallow { std::ptr::null_mut() } else { ev.as_ptr() }
         });
         // SAFETY: block signature matches the handler type.
         let token = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &block) };

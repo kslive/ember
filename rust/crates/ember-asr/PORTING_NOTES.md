@@ -70,6 +70,10 @@ Every string is a non-NULL C string like Swift's `toCPointer`.
 
 ## Deviations (unavoidable)
 
+- Added diagnostics (not in Swift): os_log category `transcription`, default level, public metadata
+  only (sample counts, peaks, beam, language, abort flag, segment counts, error messages — never
+  transcript text). Source: `src/diag.rs`.
+
 - Swift `SherpaOnnxOfflineRecognizer` `fatalError`s on a NULL recognizer; Rust takes the Swift code's
   own `else` branch (`status = .error("gigaam load failed")`) instead of crashing.
 - `@Published` → listener events emitted only when the value actually changed.

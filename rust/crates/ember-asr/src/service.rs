@@ -570,7 +570,9 @@ impl TranscriptionService {
         if s.loading.as_ref().is_some_and(|l| l.request == request) {
             s.loading = None;
         }
+        let (status, ready) = (s.status.clone(), s.is_ready());
         drop(s);
+        crate::diag::log().notice(&format!("ensure_loaded model={model} status={status:?} ready={ready}"));
         done.signal();
     }
 
@@ -747,7 +749,11 @@ impl TranscriptionService {
         if samples.is_empty() {
             return Vec::new();
         }
-        match self.engine_snapshot() {
+        let engine = self.engine_snapshot();
+        if matches!(engine, Engine::None) {
+            crate::diag::log().error(&format!("transcribe_samples: no model loaded ({} samples dropped)", samples.len()));
+        }
+        match engine {
             Engine::Tiny(dir) => {
                 let beam = if interruptible || strict { 4 } else { 1 };
                 self.transcribe_tiny(samples, meeting_id, &dir, beam, interruptible)
@@ -779,10 +785,31 @@ impl TranscriptionService {
         let _work = NativeWork::begin();
         let language = SettingsStore::current_tiny_asr_language();
         let should_abort = self.abort_check(interruptible);
+        let log = crate::diag::log();
+        let started = std::time::Instant::now();
+        log.notice(&format!(
+            "tinyasr file: {} samples ({:.1}s) peak={:.4} beam={beam} language={language:?} interruptible={interruptible} abort={}",
+            samples.len(),
+            samples.len() as f64 / 16000.0,
+            crate::diag::peak(samples),
+            self.abort_requested()
+        ));
         match tinyasr::transcribe(samples, meeting_id, language, dir, beam, &should_abort) {
-            Ok(segments) => Self::collapse_repeats(segments),
-            Err(TinyASRError::Cancelled) => Vec::new(),
+            Ok(segments) => {
+                log.notice(&format!(
+                    "tinyasr file: {} segs in {:.2}s (abort={})",
+                    segments.len(),
+                    started.elapsed().as_secs_f64(),
+                    self.abort_requested()
+                ));
+                Self::collapse_repeats(segments)
+            }
+            Err(TinyASRError::Cancelled) => {
+                log.notice("tinyasr file: cancelled");
+                Vec::new()
+            }
             Err(e) => {
+                log.error(&format!("tinyasr file failed: {e}"));
                 let mut s = self.lock();
                 if matches!(&s.engine, Engine::Tiny(d) if d == dir) {
                     s.status = TranscriptionStatus::Error(format!("TinyASR: {e}"));
@@ -814,6 +841,11 @@ impl TranscriptionService {
         match self.engine_snapshot() {
             Engine::Tiny(dir) => {
                 let samples = load_samples_16k(url);
+                crate::diag::log().notice(&format!(
+                    "transcribe_url: {} → {} samples",
+                    url.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default(),
+                    samples.len()
+                ));
                 self.transcribe_tiny(&samples, meeting_id, &dir, 4, false)
             }
             Engine::Giga(gbox) => {

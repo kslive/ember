@@ -9,16 +9,16 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{define_class, msg_send, AnyThread, DefinedClass};
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGContext, CGPath};
 use objc2_core_image::CIFilter;
-use objc2_foundation::{NSArray, NSNumber, NSObjectNSKeyValueCoding, NSString, NSValue};
+use objc2_foundation::{NSArray, NSNull, NSNumber, NSObjectNSKeyValueCoding, NSString, NSValue};
 use objc2_quartz_core::{
     kCACornerCurveCircular, kCACornerCurveContinuous, kCAGradientLayerAxial, kCAGradientLayerConic, kCAGradientLayerRadial,
     kCAGravityTopLeft, kCALineCapButt, kCALineCapRound, kCALineCapSquare, kCALineJoinBevel, kCALineJoinMiter, kCALineJoinRound,
-    kCATransitionFade, CACurrentMediaTime, CAGradientLayer, CALayer, CAMediaTiming, CAShapeLayer, CATransaction, CATransform3D,
+    kCATransitionFade, CACurrentMediaTime, CAGradientLayer, CALayer, CALayerDelegate, CAMediaTiming, CAShapeLayer, CATransaction, CATransform3D,
     CATransition, NSValueCATransform3DAdditions,
 };
 
@@ -39,6 +39,65 @@ pub(crate) fn same<T: objc2::Message>(a: &Retained<T>, b: &Retained<T>) -> bool 
 
 pub(crate) fn media_time() -> f64 {
     CACurrentMediaTime()
+}
+
+// ---------------------------------------------------------------- implicit actions
+
+define_class!(
+    /// Layer delegate answering every `actionForLayer:forKey:` with `NSNull`: Core Animation's
+    /// implicit actions (0.25 s slides/fades on position, bounds, contents, path, …) never run.
+    /// Only the reconciler's explicit animations (`with_animation`, `.animation`, transitions)
+    /// animate, like SwiftUI; relayouts (live resize) apply atomically in their transaction.
+    #[unsafe(super(NSObject))]
+    #[name = "EmberUINoImplicitActions"]
+    struct NoImplicitActions;
+
+    unsafe impl NSObjectProtocol for NoImplicitActions {}
+
+    unsafe impl CALayerDelegate for NoImplicitActions {
+        #[unsafe(method(actionForLayer:forKey:))]
+        fn action_for_layer(&self, _layer: &CALayer, _key: &NSString) -> *mut AnyObject {
+            // The NSNull singleton is immortal: a +0 return is safe.
+            Retained::as_ptr(&NSNull::null()) as *mut AnyObject
+        }
+    }
+);
+
+thread_local! {
+    /// `CALayer.delegate` is unretained: the shared delegate is leaked, so a layer outliving its
+    /// thread (held by Core Animation, autoreleased) never points at a freed object.
+    static NO_IMPLICIT_ACTIONS: &'static NoImplicitActions = {
+        let this = NoImplicitActions::alloc().set_ivars(());
+        let d: Retained<NoImplicitActions> = unsafe { msg_send![super(this), init] };
+        // SAFETY: the +1 reference is never released.
+        unsafe { &*Retained::into_raw(d) }
+    };
+}
+
+/// Disables Core Animation's implicit actions on a layer ember-ui owns, for every key and
+/// independent of the ambient transaction — including `contents` set by the display pass after
+/// the reconciler's transaction committed (a re-drawn text layer would cross-fade from its old
+/// bitmap: two offset copies during live resize).
+pub(crate) fn disable_implicit_actions(l: &CALayer) {
+    NO_IMPLICIT_ACTIONS.with(|d| l.setDelegate(Some(ProtocolObject::from_ref(*d))));
+}
+
+/// Disables actions on the current transaction (explicit or implicit) for the scope and
+/// restores the previous value on drop: the reconcile never relies on its caller's transaction.
+struct ActionsDisabled(bool);
+
+impl ActionsDisabled {
+    fn new() -> ActionsDisabled {
+        let prev = CATransaction::disableActions();
+        CATransaction::setDisableActions(true);
+        ActionsDisabled(prev)
+    }
+}
+
+impl Drop for ActionsDisabled {
+    fn drop(&mut self) {
+        CATransaction::setDisableActions(self.0);
+    }
 }
 
 // ---------------------------------------------------------------- custom drawing layer
@@ -67,24 +126,28 @@ define_class!(
             let flipped = self.contentsAreFlipped();
             let h = self.bounds().size.height;
             CGContext::save_g_state(Some(ctx));
-            if !flipped {
-                CGContext::translate_ctm(Some(ctx), 0.0, h);
-                CGContext::scale_ctm(Some(ctx), 1.0, -1.0);
-            }
-            metrics::configure_text_context(ctx);
-            match &*self.ivars().content.borrow() {
-                DrawContent::None => {}
-                DrawContent::Text(l) => {
-                    if let Some((a, b, c)) = *self.ivars().selection.borrow() {
-                        CGContext::set_rgb_fill_color(Some(ctx), c[0], c[1], c[2], c[3]);
-                        for r in l.range_rects(a.min(b), a.max(b)) {
-                            CGContext::fill_rect(Some(ctx), cg_rect(&r));
-                        }
-                    }
-                    l.draw(ctx)
+            crate::guard::contain("DrawLayer.drawInContext", || {
+                if !flipped {
+                    CGContext::translate_ctm(Some(ctx), 0.0, h);
+                    CGContext::scale_ctm(Some(ctx), 1.0, -1.0);
                 }
-                DrawContent::Canvas { ops, scheme, fg, size } => replay(ops, ctx, Rect::from_origin_size(Point::ZERO, *size), *scheme, fg),
-            }
+                metrics::configure_text_context(ctx);
+                let Ok(content) = self.ivars().content.try_borrow() else { return };
+                match &*content {
+                    DrawContent::None => {}
+                    DrawContent::Text(l) => {
+                        let selection = self.ivars().selection.try_borrow().ok().and_then(|s| *s);
+                        if let Some((a, b, c)) = selection {
+                            CGContext::set_rgb_fill_color(Some(ctx), c[0], c[1], c[2], c[3]);
+                            for r in l.range_rects(a.min(b), a.max(b)) {
+                                CGContext::fill_rect(Some(ctx), cg_rect(&r));
+                            }
+                        }
+                        l.draw(ctx)
+                    }
+                    DrawContent::Canvas { ops, scheme, fg, size } => replay(ops, ctx, Rect::from_origin_size(Point::ZERO, *size), *scheme, fg),
+                }
+            });
             CGContext::restore_g_state(Some(ctx));
         }
     }
@@ -129,6 +192,12 @@ fn animate(layer: &CALayer, key: &str, old: Option<&AnyObject>, to: &AnyObject, 
     let pres = if a.is_repeating() { None } else { presentation_value(layer, key) };
     let from: Option<&AnyObject> = pres.as_deref().or(old);
     let anim = a.ca_animation(key, from, Some(to));
+    layer.addAnimation_forKey(&anim, Some(&NSString::from_str(key)));
+}
+
+/// Adds an animation for `key` from `from` (not the presentation value) to `to`.
+fn animate_from(layer: &CALayer, key: &str, from: &AnyObject, to: &AnyObject, a: &Animation) {
+    let anim = a.ca_animation(key, Some(from), Some(to));
     layer.addAnimation_forKey(&anim, Some(&NSString::from_str(key)));
 }
 
@@ -413,11 +482,20 @@ struct Mounted {
     anim: Option<Animation>,
     transition: Option<crate::animation::Transition>,
     mirror: bool,
-    mask: Option<Box<Reconciler>>,
+    /// `.mask` content: its reconciler and the (stable) root layer installed as `layer.mask`.
+    mask: Option<(Box<Reconciler>, Retained<CALayer>)>,
     text: Option<Rc<TextLayout>>,
     native_alpha: f64,
     /// A hoisted scope clip is installed as the content layer's mask (non-gradient contents).
     content_clipped: bool,
+    /// Just moved to another parent under an animation (`m.frame` = old geometry in the new
+    /// parent's space): the next frame animation uses explicit from-values.
+    reparented: bool,
+    /// The hoisted clip last applied to the content (and the content frame it was applied at).
+    clip_path: Option<CFRetained<CGPath>>,
+    clip_frame: CGRect,
+    /// Appearance the content's colours were last resolved for.
+    content_scheme: ColorScheme,
 }
 
 /// Where natives and plane roots live (window host: NSView planes; snapshot: one root layer).
@@ -475,13 +553,16 @@ impl Reconciler {
     }
 
     /// Reconciles `root`'s children into the sink. `visible` (host coordinates) culls lazy rows.
+    /// Runs inside the caller's `CATransaction`; the caller commits after releasing every borrow,
+    /// since the commit can re-enter the host (`hitTest:`). Actions are disabled for the reconcile
+    /// whatever the caller's transaction says: only explicit animations (`animate`, transitions)
+    /// run.
     pub fn update(&mut self, root: &RNode, sink: &mut dyn Sink, root_anim: Option<Animation>, visible: Option<Rect>) {
+        let _actions = ActionsDisabled::new();
         self.frame_no += 1;
         self.order.clear();
         self.abs_frames.clear();
         self.culled.clear();
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
         sink.begin();
         let mut w = Walk { plane: 0, chain: Vec::new(), visible };
         let origin = root.frame.origin;
@@ -492,7 +573,6 @@ impl Reconciler {
         self.remove_unseen(root_anim);
         self.apply_order(sink);
         sink.end(self.planes_used);
-        CATransaction::commit();
     }
 
     fn ensure_chain(&mut self, w: &Walk, sink: &mut dyn Sink) -> Option<(u64, u32)> {
@@ -578,23 +658,24 @@ impl Reconciler {
             let m = self.mounted.get_mut(&id).unwrap();
             m.seen = fno;
             if m.parent != parent && !fresh {
-                // Reparented (matched geometry): animate from the old absolute position.
-                if let Some(a) = anim {
-                    let old_abs = m.abs;
-                    let from = Point::new(old_abs.x - abs_parent.x + m.frame.size.width / 2.0, old_abs.y - abs_parent.y + m.frame.size.height / 2.0);
-                    m.layer.removeFromSuperlayer();
-                    m.parent = parent;
-                    apply_container(m, n, abs_parent, None, false, scale);
-                    let to = ns_point(Point::new(n.frame.mid_x(), n.frame.mid_y()));
-                    animate(&m.layer, "position", Some(&ns_point(from)), &to, &a);
-                } else {
-                    m.layer.removeFromSuperlayer();
-                    m.parent = parent;
+                // Reparented (matched geometry): the frame animation in `apply_container` runs
+                // from the old geometry expressed in the new parent's space, with explicit
+                // from-values (the presentation layer is still in the old parent's space).
+                if anim.is_some() {
+                    m.frame = Rect::from_origin_size(Point::new(m.abs.x - abs_parent.x, m.abs.y - abs_parent.y), m.frame.size);
+                    m.reparented = true;
                 }
+                m.layer.removeFromSuperlayer();
+                m.parent = parent;
             } else {
                 m.parent = parent;
             }
             m.mirror = false;
+            if n.mask.is_none() && m.mask.take().is_some() {
+                // The mask is gone: free the slot and let `apply_container` re-install the clip.
+                unsafe { m.layer.setMask(None) };
+                m.clip = None;
+            }
             let a = if fresh { None } else { anim };
             apply_container(m, n, abs_parent, a, true, scale);
             m.anim = anim;
@@ -611,16 +692,18 @@ impl Reconciler {
                         m.content = Some(l);
                     }
             if let Some(mask) = &n.mask {
-                let rec = m.mask.get_or_insert_with(|| Box::new(Reconciler::new(scheme)));
+                let (rec, root) = m.mask.get_or_insert_with(|| {
+                    let root = CALayer::new();
+                    configure_new_layer(&root);
+                    (Box::new(Reconciler::new(scheme)), root)
+                });
                 rec.scheme = scheme;
-                let root = CALayer::new();
-                configure_new_layer(&root);
                 root.setFrame(cg_rect(&Rect::from_origin_size(Point::ZERO, n.frame.size)));
                 let mut ms = SingleSink { root: root.clone(), scale };
                 rec.update(mask, &mut ms, None, None);
-                unsafe { m.layer.setMask(Some(&root)) };
-            } else if m.mask.take().is_some() || m.clip.as_ref().map(|c| c.1.is_none()).unwrap_or(false) {
-                // Path clips own the mask slot (set in apply_container).
+                if !m.layer.mask().is_some_and(|cur| same(&cur, root)) {
+                    unsafe { m.layer.setMask(Some(root)) };
+                }
             }
             m.native_alpha = alpha;
             apply_content_clip(m, n, scale);
@@ -683,8 +766,12 @@ impl Reconciler {
                     let gl = ghost_layer.clone();
                     CATransaction::begin();
                     let done = RcBlock::new(move || {
-                        gl.removeFromSuperlayer();
-                        ghosts.borrow_mut().retain(|g| !crate::render::same(&g.layer, &gl));
+                        crate::guard::contain("ember-ui removal completion", || {
+                            gl.removeFromSuperlayer();
+                            if let Ok(mut g) = ghosts.try_borrow_mut() {
+                                g.retain(|g| !crate::render::same(&g.layer, &gl));
+                            }
+                        });
                     });
                     // SAFETY: block lives until CA calls it.
                     unsafe { CATransaction::setCompletionBlock(Some(&done)) };
@@ -726,8 +813,7 @@ impl Reconciler {
                 let i = g.index.min(list.len());
                 list.insert(i, g.layer.clone());
             }
-            let arr = NSArray::from_retained_slice(&list);
-            unsafe { target.setSublayers(Some(&arr)) };
+            set_sublayers(&target, &list);
         }
         // Containers that lost all children still need their sublayers reset to just the content.
         for (id, m) in self.mounted.iter() {
@@ -739,8 +825,7 @@ impl Reconciler {
                 for g in ghosts.iter().filter(|g| g.parent == Some(*id)) {
                     list.push(g.layer.clone());
                 }
-                let arr = NSArray::from_retained_slice(&list);
-                unsafe { m.layer.setSublayers(Some(&arr)) };
+                set_sublayers(&m.layer, &list);
             }
         }
     }
@@ -757,6 +842,35 @@ impl Reconciler {
         }
     }
 
+    /// Test support: identity of every mounted layer (container, content, `.mask` root).
+    pub fn identities(&self, surface: u64, out: &mut Vec<crate::testing::LayerIdentity>) {
+        let ptr = |l: &Retained<CALayer>| Retained::as_ptr(l) as usize;
+        for (&(key, plane), m) in &self.mounted {
+            out.push(crate::testing::LayerIdentity {
+                surface,
+                key,
+                plane,
+                layer: ptr(&m.layer),
+                content: m.content.as_ref().map(ptr),
+                mask: m.mask.as_ref().map(|(_, root)| ptr(root)),
+            });
+        }
+    }
+}
+
+/// Replaces `target`'s sublayers with `list` unless they already are exactly that list:
+/// `setSublayers:` detaches and re-attaches every sublayer, dirtying them all for the commit.
+fn set_sublayers(target: &CALayer, list: &[Retained<CALayer>]) {
+    // SAFETY: plain getter.
+    let current = unsafe { target.sublayers() };
+    let unchanged = match &current {
+        Some(cur) => cur.len() == list.len() && cur.iter().zip(list).all(|(a, b)| same(&a, b)),
+        None => list.is_empty(),
+    };
+    if !unchanged {
+        let arr = NSArray::from_retained_slice(list);
+        unsafe { target.setSublayers(Some(&arr)) };
+    }
 }
 
 fn new_mounted(layer: Retained<CALayer>, parent: Option<(u64, u32)>, frame: u64, mirror: bool) -> Mounted {
@@ -784,23 +898,41 @@ fn new_mounted(layer: Retained<CALayer>, parent: Option<(u64, u32)>, frame: u64,
         text: None,
         native_alpha: 1.0,
         content_clipped: false,
+        clip_path: None,
+        clip_frame: CGRect::default(),
+        content_scheme: ColorScheme::Dark,
+        reparented: false,
     }
 }
 
-/// Shape-layer mask filling `path` on a layer of `size`.
-fn clip_mask_layer(path: &CGPath, size: CGSize, scale: f64) -> Retained<CAShapeLayer> {
-    let ml = CAShapeLayer::new();
+/// Installs a shape-layer mask filling `path` (size `size`) on `on`, reusing the `CAShapeLayer`
+/// mask already there: relayouts (live resize) update the mask instead of replacing it.
+fn install_fill_mask(on: &CALayer, path: &CGPath, size: CGSize, scale: f64) -> Retained<CAShapeLayer> {
+    let current = on.mask();
+    let ml = match current.clone().and_then(|m| m.downcast::<CAShapeLayer>().ok()) {
+        Some(ml) => ml,
+        None => {
+            let ml = CAShapeLayer::new();
+            disable_implicit_actions(&ml);
+            ml
+        }
+    };
     ml.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size });
     ml.setPath(Some(path));
     ml.setFillColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
+    ml.setStrokeColor(None);
+    ml.setLineDashPattern(None);
     ml.setContentsScale(scale);
+    if !current.is_some_and(|c| std::ptr::eq(Retained::as_ptr(&c), Retained::as_ptr(&ml) as *const CALayer)) {
+        unsafe { on.setMask(Some(&ml)) };
+    }
     ml
 }
 
 /// Installs/removes `RNode::content_clip` on a non-gradient content layer (gradients merge it into
 /// their shape mask in `update_content`).
 fn apply_content_clip(m: &mut Mounted, n: &RNode, scale: f64) {
-    let Some(c) = &m.content else {
+    let Some(c) = m.content.clone() else {
         m.content_clipped = false;
         return;
     };
@@ -811,20 +943,27 @@ fn apply_content_clip(m: &mut Mounted, n: &RNode, scale: f64) {
     match &n.content_clip {
         Some(clip) => {
             let f = c.frame();
+            if m.content_clipped && m.clip_frame == f && same_path(m.clip_path.as_deref(), Some(clip)) {
+                return;
+            }
             if let Some(local) = transformed(clip, Affine::translate(-f.origin.x, -f.origin.y)) {
-                unsafe { c.setMask(Some(&clip_mask_layer(&local, f.size, scale))) };
+                install_fill_mask(&c, &local, f.size, scale);
                 m.content_clipped = true;
+                m.clip_path = Some(clip.clone());
+                m.clip_frame = f;
             }
         }
         None if m.content_clipped => {
             unsafe { c.setMask(None) };
             m.content_clipped = false;
+            m.clip_path = None;
         }
         None => {}
     }
 }
 
 pub(crate) fn configure_new_layer(l: &CALayer) {
+    disable_implicit_actions(l);
     l.setAnchorPoint(CGPoint { x: 0.5, y: 0.5 });
     l.setAllowsGroupOpacity(false);
 }
@@ -837,33 +976,30 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
     if m.frame != f || m.created == m.seen && m.frame == Rect::ZERO {
         let pos = Point::new(f.mid_x(), f.mid_y());
         let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: f.size.width, height: f.size.height } };
+        let reparented = std::mem::take(&mut m.reparented);
         if let Some(a) = anim
             && m.frame != Rect::ZERO {
                 let old_pos = ns_point(Point::new(m.frame.mid_x(), m.frame.mid_y()));
+                let old_b = ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: m.frame.size.width, height: m.frame.size.height } });
                 if m.frame.mid_x() != pos.x || m.frame.mid_y() != pos.y {
-                    animate(l, "position", Some(&old_pos), &ns_point(pos), &a);
+                    if reparented {
+                        animate_from(l, "position", &old_pos, &ns_point(pos), &a);
+                    } else {
+                        animate(l, "position", Some(&old_pos), &ns_point(pos), &a);
+                    }
                 }
                 if m.frame.size != f.size {
-                    let old_b = ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: m.frame.size.width, height: m.frame.size.height } });
-                    animate(l, "bounds", Some(&old_b), &ns_rect(bounds), &a);
+                    if reparented {
+                        animate_from(l, "bounds", &old_b, &ns_rect(bounds), &a);
+                    } else {
+                        animate(l, "bounds", Some(&old_b), &ns_rect(bounds), &a);
+                    }
                 }
             }
         l.setBounds(bounds);
         l.setPosition(CGPoint { x: pos.x, y: pos.y });
-        if let Some(c) = &m.content {
-            let mut cr = bounds;
-            if let ContentDesc::Plain { rect, .. } | ContentDesc::Gradient { rect, .. } = &m.content_desc {
-                cr = cg_rect(rect);
-            }
-            if let Some(a) = anim
-                && m.frame != Rect::ZERO {
-                    let old = ns_point(Point::new(m.frame.size.width / 2.0, m.frame.size.height / 2.0));
-                    let _ = old;
-                    animate(c, "position", None, &ns_point(Point::new(cr.origin.x + cr.size.width / 2.0, cr.origin.y + cr.size.height / 2.0)), &a);
-                    animate(c, "bounds", None, &ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: cr.size }), &a);
-                }
-            c.setFrame(cr);
-        }
+        // The content layer's frame (and its animation) is set by `update_content`, which knows
+        // the new content rect.
         m.frame = f;
     }
     m.abs = Point::new(abs_parent.x + f.origin.x, abs_parent.y + f.origin.y);
@@ -935,7 +1071,7 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
             Some(Simple::RoundRect { .. }) => simple,
             _ => None,
         };
-        (crate::view::hash_of(&format!("{:?}{:?}", s, f.size)), simple)
+        (path_key(&s.path_in(Rect::from_origin_size(Point::ZERO, f.size))), simple)
     });
     if m.clip != clip {
         match (&clip, &n.clip) {
@@ -951,11 +1087,8 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
             (Some(_), Some(shape)) => {
                 l.setMasksToBounds(false);
                 l.setCornerRadius(0.0);
-                let ml = CAShapeLayer::new();
-                ml.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: f.size.width, height: f.size.height } });
                 let p = shape.path_in(Rect::from_origin_size(Point::ZERO, f.size)).cg_path();
-                ml.setPath(Some(&p));
-                unsafe { l.setMask(Some(&ml)) };
+                install_fill_mask(l, &p, CGSize { width: f.size.width, height: f.size.height }, scale);
             }
             _ => {
                 l.setMasksToBounds(false);
@@ -967,7 +1100,6 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
         }
         m.clip = clip;
     }
-    let _ = scale;
 }
 
 fn scheme_of(_c: &Color) -> ColorScheme {
@@ -1081,6 +1213,53 @@ fn line_join(j: LineJoin) -> &'static NSString {
     }
 }
 
+/// Identity of a path's geometry (bit-exact), without formatting it.
+fn path_key(p: &crate::shape::PathData) -> u64 {
+    use crate::shape::PathEl;
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let pt = |h: &mut std::collections::hash_map::DefaultHasher, p: &Point| {
+        p.x.to_bits().hash(h);
+        p.y.to_bits().hash(h);
+    };
+    let rect = |h: &mut std::collections::hash_map::DefaultHasher, r: &Rect| {
+        pt(h, &r.origin);
+        r.size.width.to_bits().hash(h);
+        r.size.height.to_bits().hash(h);
+    };
+    for e in &p.els {
+        std::mem::discriminant(e).hash(&mut h);
+        match e {
+            PathEl::MoveTo(a) | PathEl::LineTo(a) => pt(&mut h, a),
+            PathEl::QuadTo(a, b) => {
+                pt(&mut h, a);
+                pt(&mut h, b);
+            }
+            PathEl::CubicTo(a, b, c) => {
+                pt(&mut h, a);
+                pt(&mut h, b);
+                pt(&mut h, c);
+            }
+            PathEl::Close => {}
+            PathEl::Arc { center, radius, start, end, clockwise } => {
+                pt(&mut h, center);
+                for v in [radius, start, end] {
+                    v.to_bits().hash(&mut h);
+                }
+                clockwise.hash(&mut h);
+            }
+            PathEl::Rect(r) | PathEl::Ellipse(r) => rect(&mut h, r),
+            PathEl::RoundedRect { rect: r, rx, ry, style } => {
+                rect(&mut h, r);
+                rx.to_bits().hash(&mut h);
+                ry.to_bits().hash(&mut h);
+                style.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
 fn describe(n: &RNode) -> (ContentDesc, Option<crate::shape::PathData>) {
     let size = n.frame.size;
     match &n.kind {
@@ -1089,7 +1268,7 @@ fn describe(n: &RNode) -> (ContentDesc, Option<crate::shape::PathData>) {
         RKind::Image { .. } => (ContentDesc::Image, None),
         RKind::Shape { shape, draw, trim, fg } => {
             let g = shape_geometry(shape, draw, size);
-            let path_key = crate::view::hash_of(&format!("{:?}", g.path));
+            let path_key = path_key(&g.path);
             let resolve = |p: &Paint| p.resolved(fg);
             match draw {
                 ShapeDraw::Fill(p) => match resolve(p) {
@@ -1163,6 +1342,15 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
         m.content = Some(l);
         m.content_desc = ContentDesc::None;
         m.text = None;
+        m.content_clipped = false;
+        m.clip_path = None;
+    }
+    // Unchanged shape content (same description, appearance and hoisted clip): no layer property
+    // is touched — every set dirties the layer for the next commit.
+    let restyle = recreate || m.content_scheme != scheme;
+    m.content_scheme = scheme;
+    if !restyle && matches!(tag, 1..=3) && desc == m.content_desc && (tag != 3 || same_path(m.clip_path.as_deref(), n.content_clip.as_deref())) {
+        return;
     }
     let c = m.content.clone().unwrap();
     let full = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: n.frame.size.width, height: n.frame.size.height } };
@@ -1174,9 +1362,9 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                 ContentDesc::Plain { bg, radius, border, .. } => (*bg, *radius, *border),
                 _ => (None, 0.0, None),
             };
-            c.setFrame(cg_rect(rect));
+            set_content_frame(&c, cg_rect(rect), a);
             let bgc = bg.unwrap_or(Color::CLEAR);
-            if obg != *bg || recreate {
+            if obg != *bg || restyle {
                 let to = color_obj(&bgc, scheme);
                 if let Some(a) = a {
                     let from = color_obj(&obg.unwrap_or(Color::CLEAR), scheme);
@@ -1184,14 +1372,16 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                 }
                 c.setBackgroundColor(Some(&to));
             }
-            if orad != *radius || recreate {
+            if orad != *radius || restyle {
                 if let Some(a) = a {
                     animate(&c, "cornerRadius", Some(&NSNumber::new_f64(orad)), &NSNumber::new_f64(*radius), &a);
                 }
                 c.setCornerRadius(*radius);
             }
-            c.setCornerCurve(unsafe { if *continuous { kCACornerCurveContinuous } else { kCACornerCurveCircular } });
-            if oborder != *border || recreate {
+            if restyle || !matches!(&old, ContentDesc::Plain { continuous: oc, .. } if oc == continuous) {
+                c.setCornerCurve(unsafe { if *continuous { kCACornerCurveContinuous } else { kCACornerCurveCircular } });
+            }
+            if oborder != *border || restyle {
                 let (bc, bw) = border.unwrap_or((Color::CLEAR, 0.0));
                 let to = color_obj(&bc, scheme);
                 if let Some(a) = a {
@@ -1205,7 +1395,7 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
         }
         (ContentDesc::Path { fill, stroke, trim, .. }, _) => {
             let sl: &CAShapeLayer = unsafe { &*(Retained::as_ptr(&c) as *const CAShapeLayer) };
-            c.setFrame(full);
+            set_content_frame(&c, full, a);
             let p: CFRetained<CGPath> = path.as_ref().unwrap().cg_path();
             let (opath_key, ofill, ostroke) = match &old {
                 ContentDesc::Path { path_key, fill, stroke, .. } => (Some(*path_key), *fill, stroke.clone()),
@@ -1223,7 +1413,7 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                 sl.setPath(Some(&p));
             }
             let fc = fill.unwrap_or(Color::CLEAR);
-            if ofill != *fill || recreate {
+            if ofill != *fill || restyle {
                 let to = color_obj(&fc, scheme);
                 if let Some(a) = a {
                     animate(&c, "fillColor", Some(obj(&*color_obj(&ofill.unwrap_or(Color::CLEAR), scheme))), obj(&*to), &a);
@@ -1238,6 +1428,10 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                             animate(&c, "strokeColor", Some(obj(&*color_obj(oc, scheme))), obj(&*to), &a);
                         }
                     sl.setStrokeColor(Some(&to));
+                    if let (Some(a), Some((_, ost))) = (a, &ostroke)
+                        && ost.line_width != st.line_width {
+                            animate(&c, "lineWidth", Some(&NSNumber::new_f64(ost.line_width)), &NSNumber::new_f64(st.line_width), &a);
+                        }
                     sl.setLineWidth(st.line_width);
                     sl.setLineCap(line_cap(st.line_cap));
                     sl.setLineJoin(line_join(st.line_join));
@@ -1270,7 +1464,7 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
         }
         (ContentDesc::Gradient { rect, paint, mask }, _) => {
             let gl: &CAGradientLayer = unsafe { &*(Retained::as_ptr(&c) as *const CAGradientLayer) };
-            c.setFrame(cg_rect(rect));
+            set_content_frame(&c, cg_rect(rect), a);
             let geom = if matches!(mask, GradMask::Stroke(..)) { Rect::from_origin_size(Point::ZERO, n.frame.size) } else { *rect };
             apply_gradient(gl, paint, *rect, geom, scheme, a, &old);
             // A hoisted scope clip (content coordinates) is intersected with the shape mask.
@@ -1278,7 +1472,9 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
             match mask {
                 GradMask::Round { radius, continuous } => {
                     match &clip {
-                        Some(cl) => unsafe { c.setMask(Some(&clip_mask_layer(cl, cg_rect(rect).size, scale))) },
+                        Some(cl) => {
+                            install_fill_mask(&c, cl, cg_rect(rect).size, scale);
+                        }
                         None => unsafe { c.setMask(None) },
                     }
                     c.setCornerRadius(*radius);
@@ -1287,19 +1483,20 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                 }
                 GradMask::Fill(_) | GradMask::Stroke(..) => {
                     let p = path.as_ref().unwrap().cg_path();
-                    let ml = match (&clip, mask) {
+                    let size = cg_rect(rect).size;
+                    match (&clip, mask) {
                         (Some(cl), GradMask::Stroke(_, st)) => {
                             // SAFETY: null transform = identity.
                             let outline = unsafe { CGPath::new_copy_by_stroking_path(Some(&p), std::ptr::null(), st.line_width, st.line_cap.cg(), st.line_join.cg(), st.miter_limit) };
                             let shape = outline.and_then(|o| CGPath::new_copy_by_intersecting_path(Some(&o), Some(cl), false)).unwrap_or_else(|| cl.clone());
-                            clip_mask_layer(&shape, cg_rect(rect).size, scale)
+                            install_fill_mask(&c, &shape, size, scale);
                         }
                         (Some(cl), _) => {
                             let shape = CGPath::new_copy_by_intersecting_path(Some(&p), Some(cl), false).unwrap_or_else(|| cl.clone());
-                            clip_mask_layer(&shape, cg_rect(rect).size, scale)
+                            install_fill_mask(&c, &shape, size, scale);
                         }
                         (None, _) => {
-                            let ml = clip_mask_layer(&p, cg_rect(rect).size, scale);
+                            let ml = install_fill_mask(&c, &p, size, scale);
                             if let GradMask::Stroke(_, st) = mask {
                                 let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
                                 ml.setFillColor(None);
@@ -1312,31 +1509,30 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                                     ml.setLineDashPattern(Some(&NSArray::from_retained_slice(&nums)));
                                 }
                             }
-                            ml
                         }
-                    };
-                    unsafe { c.setMask(Some(&ml)) };
+                    }
                     c.setMasksToBounds(false);
                 }
             }
+            m.clip_path = n.content_clip.clone();
         }
-        (ContentDesc::Draw, RKind::Text { layout, crossfade, .. }) => {
+        (ContentDesc::Draw, RKind::Text { layout, .. }) => {
             let dl: &DrawLayer = unsafe { &*(Retained::as_ptr(&c) as *const DrawLayer) };
-            c.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: n.frame.size.width.max(layout.size.width), height: n.frame.size.height.max(layout.size.height) } });
+            set_content_frame(&c, CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: n.frame.size.width.max(layout.size.width), height: n.frame.size.height.max(layout.size.height) } }, a);
             let changed = m.text.as_ref().map(|t| !Rc::ptr_eq(t, layout)).unwrap_or(true);
             if changed {
-                let same_text = m.text.as_ref().map(|t| t.string == layout.string && t.lines.len() == layout.lines.len()).unwrap_or(false);
-                if let (Some(a), false) = (a, recreate)
-                    && (*crossfade || !same_text || true) {
-                        let tr = CATransition::animation();
-                        // SAFETY: static constant.
-                        tr.setType(unsafe { kCATransitionFade });
-                        tr.setDuration(a.duration());
-                        if let crate::animation::Curve::Timing { c: cc, .. } = a.curve {
-                            tr.setTimingFunction(Some(&crate::animation::timing_function(cc)));
-                        }
-                        c.addAnimation_forKey(&tr, Some(&NSString::from_str("contents")));
-                    }
+                // Cross-fade only a real content change under an animation; the same text laid
+                // out for another width (resize) just redraws.
+                let content_changed = m.text.as_ref().is_some_and(|t| t.content != layout.content);
+                if let (Some(a), false, true) = (a, recreate, content_changed) {
+                    let tr = CATransition::animation();
+                    // SAFETY: static constant.
+                    tr.setType(unsafe { kCATransitionFade });
+                    let (bezier, duration) = a.fade_timing();
+                    tr.setDuration(duration);
+                    tr.setTimingFunction(Some(&crate::animation::timing_function(bezier)));
+                    c.addAnimation_forKey(&tr, Some(&NSString::from_str("contents")));
+                }
                 *dl.ivars().content.borrow_mut() = DrawContent::Text(layout.clone());
                 c.setNeedsDisplay();
                 m.text = Some(layout.clone());
@@ -1344,18 +1540,18 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
         }
         (ContentDesc::Draw, RKind::Canvas { ops, fg }) => {
             let dl: &DrawLayer = unsafe { &*(Retained::as_ptr(&c) as *const DrawLayer) };
-            c.setFrame(full);
-            let h = crate::view::hash_of(&format!("{:?}{:?}{:?}{:?}", ops, fg, scheme, n.frame.size));
-            if h != m.content_hash || recreate {
+            set_content_frame(&c, full, a);
+            let same = !restyle
+                && matches!(&*dl.ivars().content.borrow(), DrawContent::Canvas { ops: o, scheme: s, fg: f, size: z } if o == ops && *s == scheme && f == fg && *z == n.frame.size);
+            if !same {
                 *dl.ivars().content.borrow_mut() = DrawContent::Canvas { ops: ops.clone(), scheme, fg: fg.clone(), size: n.frame.size };
                 c.setNeedsDisplay();
-                m.content_hash = h;
             }
         }
         (ContentDesc::Image, RKind::Image { source, size, point_size, weight, tint }) => {
-            c.setFrame(full);
-            let h = crate::view::hash_of(&format!("{:?}{:?}{}{}{:?}{:?}", image_key(source), size, point_size, weight, tint, scheme));
-            if h != m.content_hash || recreate {
+            set_content_frame(&c, full, a);
+            let h = image_hash(source, *size, *point_size, *weight, tint.as_ref(), scheme);
+            if h != m.content_hash || restyle {
                 if let Some(img) = crate::native::render_image(source, *size, *point_size, *weight, tint.as_ref(), scheme, scale) {
                     unsafe { c.setContents(Some(obj(&*img))) };
                 }
@@ -1367,11 +1563,41 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
     m.content_desc = desc;
 }
 
-fn image_key(s: &crate::view::ImageSource) -> String {
-    match s {
-        crate::view::ImageSource::System(n) => format!("sys:{n}"),
-        crate::view::ImageSource::File(p) => format!("file:{p}"),
-        crate::view::ImageSource::Ns(i) => format!("ns:{:p}", Retained::as_ptr(i)),
+fn image_hash(source: &crate::view::ImageSource, size: Size, point_size: f64, weight: f64, tint: Option<&Color>, scheme: ColorScheme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match source {
+        crate::view::ImageSource::System(n) => (0u8, n).hash(&mut h),
+        crate::view::ImageSource::File(p) => (1u8, p).hash(&mut h),
+        crate::view::ImageSource::Ns(i) => (2u8, Retained::as_ptr(i) as usize).hash(&mut h),
+    }
+    for v in [size.width, size.height, point_size, weight] {
+        v.to_bits().hash(&mut h);
+    }
+    tint.hash(&mut h);
+    scheme.hash(&mut h);
+    h.finish()
+}
+
+/// Sets a content layer's `frame` when it differs (every set dirties the layer for the next
+/// commit), animating position and bounds under `anim` towards the new content rect.
+fn set_content_frame(l: &CALayer, frame: CGRect, anim: Option<Animation>) {
+    if l.frame() == frame {
+        return;
+    }
+    if let Some(a) = anim {
+        let mid = Point::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
+        animate(l, "position", None, &ns_point(mid), &a);
+        animate(l, "bounds", None, &ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: frame.size }), &a);
+    }
+    l.setFrame(frame);
+}
+
+fn same_path(a: Option<&CGPath>, b: Option<&CGPath>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => std::ptr::eq(a, b) || CGPath::equal_to_path(Some(a), Some(b)),
+        _ => false,
     }
 }
 

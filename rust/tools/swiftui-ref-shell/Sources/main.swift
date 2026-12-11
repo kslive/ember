@@ -67,6 +67,16 @@ struct Err: Error, CustomStringConvertible {
 @main enum Main {
     @MainActor static func main() {
         let args = CommandLine.arguments
+        if args.count >= 3, args[1] == "timeline" {
+            _ = NSApplication.shared
+            NSApp.setActivationPolicy(.prohibited)
+            EmberFonts.register()
+            AccentPreset.current = AccentPreset.preset(id: "ember")
+            let dir = URL(fileURLWithPath: args[2])
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            runTimeline(dir: dir, lang: args.count > 3 && args[3] == "en" ? .en : .ru)
+            return
+        }
         guard args.count >= 3, args[1] == "render" else {
             FileHandle.standardError.write(Data("usage: swiftui-ref-shell render <outdir> [filter]\n".utf8))
             exit(2)

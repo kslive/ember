@@ -148,8 +148,11 @@ pub trait PlatformApi: Send + Sync {
     /// `UNUserNotificationCenter.current().delegate = self` with `willPresent → [.banner,.sound,.list]`.
     fn install_notification_presentation(&self);
     fn calendar_access(&self) -> Access;
-    fn request_calendar_access(&self);
+    /// `CalendarTitles.requestAccess()`; `done(granted)` on an arbitrary thread.
+    fn request_calendar_access(&self, done: Box<dyn FnOnce(bool) + Send>);
     fn calendar_event_title(&self, at: SystemTime) -> Option<String>;
+    /// `(LaunchAtLogin.isEnabled, LaunchAtLogin.needsApproval)`.
+    fn launch_at_login_state(&self) -> (bool, bool);
     /// `LaunchAtLogin.setEnabled(_:)`.
     fn set_launch_at_login(&self, on: bool) -> bool;
     /// `SettingsStore.deepseekKey()`.
@@ -440,8 +443,16 @@ impl PlatformApi for SystemPlatform {
     fn calendar_access(&self) -> Access {
         ember_platform::calendar::access_status()
     }
-    fn request_calendar_access(&self) {
-        ember_platform::calendar::request_access(|_| {});
+    fn request_calendar_access(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        let once = std::sync::Mutex::new(Some(done));
+        ember_platform::calendar::request_access(move |ok| {
+            if let Some(f) = once.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                f(ok);
+            }
+        });
+    }
+    fn launch_at_login_state(&self) -> (bool, bool) {
+        (ember_platform::login_item::is_enabled(), ember_platform::login_item::needs_approval())
     }
     fn calendar_event_title(&self, at: SystemTime) -> Option<String> {
         ember_platform::calendar::event_title(at)

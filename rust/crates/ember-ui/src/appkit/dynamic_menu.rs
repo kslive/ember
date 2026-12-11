@@ -2,6 +2,7 @@
 //! (status-item menu, SwiftUI `Menu` content), so items always reflect current state.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::NSObject;
@@ -10,9 +11,10 @@ use objc2_app_kit::{NSMenu, NSMenuDelegate, NSMenuItem};
 use objc2_foundation::NSObjectProtocol;
 
 use super::app::mtm;
+use crate::guard::contain;
 use crate::native::{build_menu, MenuItem};
 
-type BuildFn = Box<dyn Fn() -> Vec<MenuItem>>;
+type BuildFn = Rc<dyn Fn() -> Vec<MenuItem>>;
 
 pub struct MenuSourceIvars {
     build: RefCell<Option<BuildFn>>,
@@ -32,7 +34,7 @@ define_class!(
     unsafe impl NSMenuDelegate for MenuSource {
         #[unsafe(method(menuNeedsUpdate:))]
         fn menu_needs_update(&self, menu: &NSMenu) {
-            self.rebuild(menu);
+            contain("MenuSource.menuNeedsUpdate", || self.rebuild(menu));
         }
     }
 );
@@ -46,14 +48,17 @@ impl MenuSource {
     }
 
     pub(crate) fn set_build(&self, f: impl Fn() -> Vec<MenuItem> + 'static) {
-        *self.ivars().build.borrow_mut() = Some(Box::new(f));
+        // Re-entrant (set during a rebuild's user callback): skip, the next render sets it again.
+        if let Ok(mut b) = self.ivars().build.try_borrow_mut() {
+            *b = Some(Rc::new(f));
+        }
     }
 
     pub(crate) fn rebuild(&self, menu: &NSMenu) {
-        let items = match &*self.ivars().build.borrow() {
-            Some(f) => f(),
-            None => return,
-        };
+        // Clone the builder out so no borrow is held across user code or AppKit.
+        let build = self.ivars().build.try_borrow().ok().and_then(|b| b.clone());
+        let Some(build) = build else { return };
+        let items = build();
         refill(menu, &items, self.ivars().title_item.get());
     }
 }

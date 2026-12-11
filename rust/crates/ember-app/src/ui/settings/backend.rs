@@ -10,7 +10,7 @@ use ember_audio::devices::{AudioDeviceMonitor, AudioDevices};
 use ember_core::models::ModelDownloadState;
 use ember_core::summary_templates::SummaryTemplate;
 use ember_core::toast::ToastTone;
-use ember_platform::{calendar, login_item, main_thread, workspace};
+use ember_platform::{login_item, main_thread, workspace};
 use ember_store::{secret_store, TemplateStore};
 use ember_ui::appkit::{open_panel, OpenPanelOptions};
 
@@ -28,12 +28,20 @@ struct DevicesModel {
 fn options(v: Vec<ember_audio::devices::AudioDeviceInfo>) -> Vec<DeviceOption> {
     v.into_iter().map(|d| DeviceOption { uid: d.uid, name: d.name }).collect()
 }
+/// Per-process cache of "is there a DeepSeek key" (the secret store is only written from here).
+#[derive(Clone)]
+enum KeyCache {
+    Unloaded,
+    Loading,
+    Loaded(Option<String>),
+}
 
 pub struct AppBackend {
     model: Rc<AppModel>,
     updater: Rc<UpdaterModel>,
     templates: Rc<TemplateStore>,
     devices: Rc<RefCell<Option<DevicesModel>>>,
+    deepseek_key: Rc<RefCell<KeyCache>>,
     data_path: PathBuf,
 }
 
@@ -44,6 +52,7 @@ impl AppBackend {
             updater,
             templates,
             devices: Rc::new(RefCell::new(None)),
+            deepseek_key: Rc::new(RefCell::new(KeyCache::Unloaded)),
             data_path: ember_platform::paths::app_support(),
         })
     }
@@ -149,13 +158,34 @@ impl SettingsBackend for AppBackend {
         self.with_devices(|d| d.outputs.clone())
     }
     fn deepseek_key(&self) -> Option<String> {
-        secret_store::deepseek_key()
+        let state = self.deepseek_key.borrow().clone();
+        match state {
+            KeyCache::Loaded(k) => k,
+            KeyCache::Loading => None,
+            KeyCache::Unloaded => {
+                *self.deepseek_key.borrow_mut() = KeyCache::Loading;
+                // The cache update invalidates; the next render reads the loaded value.
+                self.load_deepseek_key(Box::new(|_| ember_ui::invalidate()));
+                None
+            }
+        }
+    }
+    fn load_deepseek_key(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        let cache = self.deepseek_key.clone();
+        let platform = self.model.platform();
+        spawn(async move {
+            let key = run_blocking("deepseek-key", move || platform.deepseek_key()).await;
+            *cache.borrow_mut() = KeyCache::Loaded(key.clone());
+            done(key);
+        });
     }
     fn set_deepseek_key(&self, key: &str) {
         secret_store::set_deepseek_key(key);
+        *self.deepseek_key.borrow_mut() = KeyCache::Loaded(Some(key.to_string()));
     }
     fn delete_deepseek_key(&self) {
-        secret_store::delete_deepseek_key()
+        secret_store::delete_deepseek_key();
+        *self.deepseek_key.borrow_mut() = KeyCache::Loaded(None);
     }
     fn list_deepseek_models(&self, key: String, done: Box<dyn FnOnce(Result<Vec<String>, ()>)>) {
         spawn(async move {
@@ -168,31 +198,48 @@ impl SettingsBackend for AppBackend {
             done(r);
         });
     }
-    fn launch_at_login(&self) -> bool {
-        login_item::is_enabled()
+    fn load_launch_at_login(&self, done: Box<dyn FnOnce(bool, bool)>) {
+        let platform = self.model.platform();
+        spawn(async move {
+            let (on, needs) = run_blocking("login-item", move || platform.launch_at_login_state()).await;
+            done(on, needs);
+        });
     }
-    fn set_launch_at_login(&self, on: bool) -> bool {
-        login_item::set_enabled(on)
-    }
-    fn launch_needs_approval(&self) -> bool {
-        login_item::needs_approval()
+    fn set_launch_at_login(&self, on: bool, done: Box<dyn FnOnce(bool, bool)>) {
+        let platform = self.model.platform();
+        spawn(async move {
+            let (on, needs) = run_blocking("login-item", move || {
+                let on = platform.set_launch_at_login(on);
+                (on, platform.launch_at_login_state().1)
+            })
+            .await;
+            done(on, needs);
+        });
     }
     fn open_login_items_settings(&self) {
         login_item::open_system_settings()
     }
-    fn calendar_access(&self) -> CalendarAccess {
-        calendar::access_status()
+    fn load_calendar_access(&self, done: Box<dyn FnOnce(CalendarAccess)>) {
+        let platform = self.model.platform();
+        spawn(async move {
+            done(run_blocking("calendar-access", move || platform.calendar_access()).await);
+        });
     }
-    fn request_calendar_access(&self, done: Box<dyn FnOnce()>) {
-        // `done` is main-thread only: park it here, fire it from the main-queue hop.
-        thread_local! { static PENDING: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) }; }
-        PENDING.with(|p| p.borrow_mut().push(done));
-        calendar::request_access(|_| {
-            main_thread::run_on_main(|| {
-                for f in PENDING.with(|p| std::mem::take(&mut *p.borrow_mut())) {
-                    f();
+    fn request_calendar_access(&self, done: Box<dyn FnOnce(CalendarAccess)>) {
+        let platform = self.model.platform();
+        spawn(async move {
+            let access = run_blocking("calendar-request", move || {
+                if platform.calendar_access() == CalendarAccess::NotDetermined {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    platform.request_calendar_access(Box::new(move |_| {
+                        let _ = tx.send(());
+                    }));
+                    let _ = rx.recv();
                 }
+                platform.calendar_access()
             })
+            .await;
+            done(access);
         });
     }
     fn open_calendar_privacy(&self) {

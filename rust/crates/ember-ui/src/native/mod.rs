@@ -179,10 +179,12 @@ define_class!(
     impl ActionTarget {
         #[unsafe(method(fire:))]
         fn fire(&self, _sender: Option<&AnyObject>) {
-            let f = self.ivars().f.borrow().clone();
-            if let Some(f) = f {
-                f();
-            }
+            crate::guard::contain("ActionTarget.fire", || {
+                let f = self.ivars().f.try_borrow().ok().and_then(|f| f.clone());
+                if let Some(f) = f {
+                    f();
+                }
+            });
         }
     }
 );
@@ -193,7 +195,7 @@ impl ActionTarget {
         unsafe { msg_send![super(this), init] }
     }
     pub fn set(&self, f: Option<Rc<dyn Fn()>>) {
-        *self.ivars().f.borrow_mut() = f;
+        drop(self.ivars().f.replace(f));
     }
     pub fn action() -> objc2::runtime::Sel {
         sel!(fire:)

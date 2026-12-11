@@ -163,7 +163,7 @@ fn tiny_asr_language_row(cx: &Ctx) -> View {
         .iter()
         .map(|&l| (l, cx.t(&format!("settings.tinyasr.language.{}", l.raw_value()))))
         .collect();
-    setting_row(&label, None, Picker::menu(selection, options).fixed_size().hover_cursor())
+    setting_row(&label, None, Picker::menu(selection, options).accessibility_label(&label).fixed_size().hover_cursor())
 }
 
 /// Summary template picker + the Templates folder (open / import / restore).
@@ -343,21 +343,23 @@ fn save_deepseek_key(cx: &Ctx) {
 }
 
 fn refresh_deepseek(cx: &Ctx) {
-    let key = cx.deps.backend.deepseek_key();
-    cx.vs.deepseek_has_key.set(key.is_some());
-    let Some(key) = key else { return };
-    let cx2 = cx.clone();
-    cx.deps.backend.list_deepseek_models(
-        key,
-        Box::new(move |r| match r {
-            Ok(models) => {
-                cx2.vs.deepseek_models.set(models);
-                cx2.vs.deepseek_list_failed.set(false);
-            }
-            Err(()) => {
-                cx2.vs.deepseek_models.set(Vec::new());
-                cx2.vs.deepseek_list_failed.set(true);
-            }
-        }),
-    );
+    let cx = cx.clone();
+    cx.deps.backend.clone().load_deepseek_key(Box::new(move |key| {
+        cx.vs.deepseek_has_key.set(key.is_some());
+        let Some(key) = key else { return };
+        let cx2 = cx.clone();
+        cx.deps.backend.list_deepseek_models(
+            key,
+            Box::new(move |r| match r {
+                Ok(models) => {
+                    cx2.vs.deepseek_models.set(models);
+                    cx2.vs.deepseek_list_failed.set(false);
+                }
+                Err(()) => {
+                    cx2.vs.deepseek_models.set(Vec::new());
+                    cx2.vs.deepseek_list_failed.set(true);
+                }
+            }),
+        );
+    }));
 }

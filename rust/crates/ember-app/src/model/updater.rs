@@ -37,7 +37,8 @@ impl UpdaterModel {
             service: RefCell::new(None),
             phase: State::new(UpdaterPhase::Idle),
             whats_new: State::new(None),
-            auto_update: State::new(false),
+            // Swift `UpdaterService.init`: `autoUpdate = bool(forKey:) ?? true`.
+            auto_update: State::new(ember_core::prefs::standard().bool(ember_updater::keys::AUTO_UPDATE).unwrap_or(true)),
         });
         UPDATERS.with(|u| u.borrow_mut().insert(key, Rc::downgrade(&model)));
         let sink = Arc::new(move |ev: UpdaterEvent| {
@@ -91,8 +92,16 @@ impl UpdaterModel {
     pub fn auto_update(&self) -> bool {
         self.auto_update.get()
     }
+    /// `autoUpdate = on` (didSet persists `ember.update.autoUpdate`). Without a service (updater
+    /// disabled for this build) the key and the published value are still written, like Swift's
+    /// always-present `UpdaterService`.
     pub fn set_auto_update(&self, on: bool) {
-        self.with(|s| s.set_auto_update(on));
+        if let Some(s) = self.service.borrow().as_ref() {
+            s.set_auto_update(on);
+            return;
+        }
+        ember_core::prefs::standard().set_bool(ember_updater::keys::AUTO_UPDATE, on);
+        self.auto_update.set(on);
     }
     pub fn current_version(&self) -> String {
         self.service

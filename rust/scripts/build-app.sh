@@ -52,7 +52,7 @@ export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app"
 BINS=()
 for T in "${TARGETS[@]}"; do
   rustup target add "$T" >/dev/null
-  cargo build -p ember-app --bin ember "${PROFILE_ARGS[@]}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
+  cargo build -p ember-app --bin ember "${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
   BINS+=("$CARGO_TARGET_DIR/$T/$PROFILE/ember")
 done
 
@@ -128,10 +128,18 @@ cp resources/mlx/mlx.metallib "$APP/Contents/Resources/"
 cp resources/fonts/*.ttf "$APP/Contents/Resources/Fonts/"
 cp resources/editor/* "$APP/Contents/Resources/Editor/"
 
-# Ad-hoc signature without hardened runtime, exactly like Ember 1.7.1 (OTA contract §8.10).
+# prod: ad-hoc signature without hardened runtime, exactly like Ember 1.7.1 (OTA contract §8.10).
+# dev: the local self-signed "Ember RS Dev Signing" identity when present, so the designated requirement
+# (identifier + certificate leaf) is stable across rebuilds and macOS keeps the microphone / system-audio /
+# calendar grants instead of prompting after every build. Falls back to ad-hoc.
+SIGN_ID="-"
+if [ "$FLAVOR" = dev ] && security find-identity -p codesigning 2>/dev/null | grep -q '"Ember RS Dev Signing"'; then
+  SIGN_ID="Ember RS Dev Signing"
+fi
 xattr -cr "$APP"
-codesign --force --deep --sign - "$APP"
+codesign --force --deep --sign "$SIGN_ID" "$APP"
 codesign --verify --deep --strict "$APP"
+echo "🔏 signed with: $([ "$SIGN_ID" = - ] && echo ad-hoc || echo "$SIGN_ID")"
 echo "✅ $APP  ($VERSION build $BUILD, $FLAVOR, $(lipo -archs "$APP/Contents/MacOS/$NAME"))"
 
 if [ "$FLAVOR" = prod ]; then

@@ -4,6 +4,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use dispatch2::{DispatchQueue, DispatchRetained, DispatchTime};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
@@ -96,6 +98,17 @@ struct Inner {
     mic_format: Format,
     /// Generation of the pending mic retry (`micRetryWork`); bump = cancel.
     retry_gen: AtomicU64,
+    /// Serial queue running every AUHAL start/stop in request order, so the main thread never
+    /// waits on `AudioOutputUnitStart` (see `start_mic_locked`).
+    mic_queue: DispatchRetained<DispatchQueue>,
+    /// Bumped synchronously by pause/stop/start-failure. Mic starts queued before a bump are
+    /// skipped, and buffers are accepted only while `accept_epoch == mic_epoch`, so no buffer
+    /// lands after `pause()`/`stop()` return even though the unit stops on the mic queue.
+    mic_epoch: AtomicU64,
+    /// Epoch of the last mic start (`u64::MAX` = none).
+    accept_epoch: AtomicU64,
+    /// Mic buffers since the last start (diagnostic logging of the first buffers).
+    mic_buffers: AtomicU64,
     /// Generation of the ticker (`ticker`); bump = invalidate.
     ticker_gen: AtomicU64,
     /// Source of the preferred mic UID (default: `ember.micDevice` in NSUserDefaults).
@@ -145,6 +158,10 @@ impl RecordingEngine {
                 live_format,
                 mic_format,
                 retry_gen: AtomicU64::new(0),
+                mic_queue: DispatchQueue::new("com.kslff.ember.mic", None),
+                mic_epoch: AtomicU64::new(0),
+                accept_epoch: AtomicU64::new(u64::MAX),
+                mic_buffers: AtomicU64::new(0),
                 ticker_gen: AtomicU64::new(0),
                 preferred_mic_uid: Mutex::new(Arc::new(preferred_mic_uid_from_defaults)),
             }),
@@ -209,12 +226,7 @@ impl RecordingEngine {
         match self.start_throwing(meeting_id) {
             Ok(()) => Ok(()),
             Err(e) => {
-                {
-                    // Cancel a pending retry and stop the unit in one step under the mic lock.
-                    let mut mic = self.inner.mic.lock().unwrap();
-                    self.inner.retry_gen.fetch_add(1, Ordering::SeqCst);
-                    mic.stop();
-                }
+                self.cancel_retry_and_stop_mic();
                 self.inner.tap.lock().unwrap().stop();
                 self.inner.mic_file.lock().unwrap().file = None;
                 self.inner.ticker_gen.fetch_add(1, Ordering::SeqCst);
@@ -258,7 +270,10 @@ impl RecordingEngine {
             }));
         }
         crate::logger("audio").info(&format!("mic pin → device id {}", pinned.unwrap_or(0)));
-        self.start_mic(MIC_RETRIES);
+        // Synchronous on the mic queue: as in Swift the mic is up before the tap exists.
+        let engine = self.clone();
+        let epoch = self.inner.mic_epoch.load(Ordering::SeqCst);
+        self.inner.mic_queue.exec_sync(move || engine.start_mic_op(MIC_RETRIES, epoch));
 
         let sys = dir.join(format!("{meeting_id}-sys.caf"));
         let tap_ok = {
@@ -306,24 +321,60 @@ impl RecordingEngine {
         }
         let pinned = self.resolve_pin();
         self.inner.state.lock().unwrap().pinned_input_id = pinned;
-        let mut mic = self.inner.mic.lock().unwrap();
-        mic.stop();
-        self.start_mic_locked(&mut mic, MIC_RETRIES);
+        let engine = self.clone();
+        let epoch = self.inner.mic_epoch.load(Ordering::SeqCst);
+        self.inner.mic_queue.exec_async(move || {
+            if engine.inner.mic_epoch.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            let mut mic = engine.inner.mic.lock().unwrap();
+            mic.stop();
+            engine.start_mic_locked(&mut mic, MIC_RETRIES, epoch);
+        });
     }
 
-    /// Start the AUHAL unit on the pinned device; on failure retry every 0.4 s while
-    /// starting/recording (RecordingEngine.swift:152-167). Mic failure never fails the session.
+    /// `startMic(retry:)` requested from the main thread: queued, never blocks the caller.
     fn start_mic(&self, retry: u32) {
-        let mut mic = self.inner.mic.lock().unwrap();
-        self.start_mic_locked(&mut mic, retry);
+        let engine = self.clone();
+        let epoch = self.inner.mic_epoch.load(Ordering::SeqCst);
+        self.inner.mic_queue.exec_async(move || engine.start_mic_op(retry, epoch));
     }
 
-    /// `startMic` body; the caller holds the `mic` lock, so a retry's generation check and the
-    /// unit start are one step w.r.t. `stop()` (which bumps `retry_gen` under the same lock).
-    /// Lock order: mic → state.
-    fn start_mic_locked(&self, mic: &mut MicCapture, retry: u32) {
+    /// Skipped when pause/stop happened after it was requested (the queued stop follows).
+    fn start_mic_op(&self, retry: u32, epoch: u64) {
+        if self.inner.mic_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        let mut mic = self.inner.mic.lock().unwrap();
+        self.start_mic_locked(&mut mic, retry, epoch);
+    }
+
+    /// Swift `micCapture.stop()`: reject further buffers now, stop the unit on the mic queue
+    /// (after any queued start).
+    fn stop_mic(&self) {
+        self.inner.mic_epoch.fetch_add(1, Ordering::SeqCst);
+        let engine = self.clone();
+        self.inner.mic_queue.exec_async(move || engine.inner.mic.lock().unwrap().stop());
+    }
+
+    /// `micRetryWork?.cancel()` + `micCapture.stop()` (`stop()`, `start()`'s error path).
+    fn cancel_retry_and_stop_mic(&self) {
+        self.inner.retry_gen.fetch_add(1, Ordering::SeqCst);
+        self.stop_mic();
+    }
+
+    /// `startMic` body (RecordingEngine.swift:152-167), run on the mic queue with the `mic` lock
+    /// held; retries re-check `retry_gen` under the same lock. Lock order: mic → tap → state.
+    ///
+    /// The unit is started via [`SystemAudioTap::while_not_waiting`]: while this process owns
+    /// a tap that is still "waiting for writers" (nothing played since it was built),
+    /// coreaudiod defers our AUHAL start until audio plays or a ~30 s timeout (macOS 26).
+    fn start_mic_locked(&self, mic: &mut MicCapture, retry: u32, epoch: u64) {
         let pinned = self.inner.state.lock().unwrap().pinned_input_id;
-        match mic.start(pinned) {
+        self.inner.mic_buffers.store(0, Ordering::SeqCst);
+        self.inner.accept_epoch.store(epoch, Ordering::SeqCst);
+        let res = self.inner.tap.lock().unwrap().while_not_waiting(|| mic.start(pinned));
+        match res {
             Ok(()) => crate::logger("audio").info(&format!("mic started on device {}", pinned.unwrap_or(0))),
             Err(e) => {
                 crate::logger("audio").error(&format!("mic start failed (retry {retry}): {e}"));
@@ -333,17 +384,19 @@ impl RecordingEngine {
                 }
                 let my_gen = self.inner.retry_gen.fetch_add(1, Ordering::SeqCst) + 1;
                 let weak = Arc::downgrade(&self.inner);
-                std::thread::spawn(move || {
-                    std::thread::sleep(MIC_RETRY_DELAY);
-                    objc2::rc::autoreleasepool(|_| {
+                if let Ok(when) = DispatchTime::try_from(MIC_RETRY_DELAY) {
+                    let _ = self.inner.mic_queue.after(when, move || {
                         let Some(inner) = weak.upgrade() else { return };
                         let engine = RecordingEngine { inner };
                         let mut mic = engine.inner.mic.lock().unwrap();
                         if engine.inner.retry_gen.load(Ordering::SeqCst) == my_gen {
-                            engine.start_mic_locked(&mut mic, retry - 1);
+                            // Not cancelled by pause() (Swift quirk): a retry after pause
+                            // restarts the mic, which then records again.
+                            let epoch = engine.inner.mic_epoch.load(Ordering::SeqCst);
+                            engine.start_mic_locked(&mut mic, retry - 1, epoch);
                         }
                     });
-                });
+                }
             }
         }
     }
@@ -351,10 +404,25 @@ impl RecordingEngine {
     /// Mic RT path: converters → 48 kHz file → 16 kHz timeline → level push.
     /// Public so the timeline/conversion chain can be driven with synthetic buffers.
     pub fn on_mic_buffer(&self, buf: &PcmBuffer, host: u64) {
+        if self.inner.accept_epoch.load(Ordering::SeqCst) != self.inner.mic_epoch.load(Ordering::SeqCst) {
+            return;
+        }
+        let n = self.inner.mic_buffers.fetch_add(1, Ordering::Relaxed);
+        let diag = crate::should_log_cycle(n);
         self.ensure_converters(&buf.format());
         self.write_mic(buf);
-        self.accumulate_live(buf, host);
+        let live = self.accumulate_live(buf, host, diag);
         let mic_level = buf.channel(0).map_or(0.0, |ch| AudioLevel::meter(AudioLevel::rms(ch)));
+        if diag {
+            let f = buf.format();
+            crate::logger("audio").notice(&format!(
+                "mic buffer #{n}: {}ch {}Hz | ch0 {} | 16k {} | meter={mic_level:.3}",
+                f.channel_count(),
+                f.sample_rate(),
+                buf.channel(0).map(crate::level_summary).unwrap_or_default(),
+                live.unwrap_or_default(),
+            ));
+        }
         let levels = {
             let mut l = self.inner.levels.lock().unwrap();
             let v = mic_level.max(l.last_system_level);
@@ -395,20 +463,22 @@ impl RecordingEngine {
         }
     }
 
-    fn accumulate_live(&self, buf: &PcmBuffer, host: u64) {
+    /// Returns a level summary of the 16 kHz output when `diag`.
+    fn accumulate_live(&self, buf: &PcmBuffer, host: u64, diag: bool) -> Option<String> {
         let conv = self.inner.conv.lock().unwrap();
-        let Some(converter) = conv.converter.as_ref() else { return };
+        let converter = conv.converter.as_ref()?;
         let ratio = self.inner.live_format.sample_rate() / buf.format().sample_rate();
         let capacity = (buf.frame_length() as f64 * ratio + 16.0) as u32;
-        let Some(out) = PcmBuffer::new(&self.inner.live_format, capacity) else { return };
+        let out = PcmBuffer::new(&self.inner.live_format, capacity)?;
         if !converter.convert_streaming(&out, buf) {
-            return;
+            return None;
         }
-        let Some(ch) = out.channel(0) else { return };
+        let ch = out.channel(0)?;
         if ch.is_empty() {
-            return;
+            return None;
         }
         self.inner.live.lock().unwrap().append_mic(ch, host);
+        diag.then(|| crate::level_summary(ch))
     }
 
     /// Only from recording: stop the mic (system tap keeps running), freeze elapsed.
@@ -419,7 +489,8 @@ impl RecordingEngine {
                 return;
             }
         }
-        self.inner.mic.lock().unwrap().stop();
+        // Swift `micCapture.stop()` (no retry cancellation — kept).
+        self.stop_mic();
         {
             let mut st = self.inner.state.lock().unwrap();
             st.paused_accumulated = st.elapsed;
@@ -453,11 +524,7 @@ impl RecordingEngine {
                 return (st.mic_url.clone(), st.system_url.clone());
             }
         }
-        {
-            let mut mic = self.inner.mic.lock().unwrap();
-            self.inner.retry_gen.fetch_add(1, Ordering::SeqCst);
-            mic.stop();
-        }
+        self.cancel_retry_and_stop_mic();
         self.inner.tap.lock().unwrap().stop();
         self.inner.mic_file.lock().unwrap().file = None;
         self.inner.ticker_gen.fetch_add(1, Ordering::SeqCst);
@@ -593,6 +660,13 @@ mod tests {
     use crate::av::host_time_for_seconds;
     use crate::mixer::AudioMixer;
 
+    impl RecordingEngine {
+        /// What a successful mic start does for buffer acceptance.
+        fn accept_mic_now(&self) {
+            self.inner.accept_epoch.store(self.inner.mic_epoch.load(Ordering::SeqCst), Ordering::SeqCst);
+        }
+    }
+
     fn lab() -> PathBuf {
         let d = PathBuf::from("/Users/kslff/ember-rs-lab/Audio").join(format!("engine-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -612,6 +686,7 @@ mod tests {
         let mic_path = dir.join("TEST-mic.caf");
         engine.inner.mic_file.lock().unwrap().file = Some(AudioFile::create(&mic_path, &engine.inner.mic_format).unwrap());
         engine.inner.live.lock().unwrap().begin();
+        engine.accept_mic_now();
 
         let in_fmt = Format::float32(48000.0, 2).unwrap();
         let signal = sine(48000, 48000.0, 440.0, 0.5);
@@ -662,6 +737,7 @@ mod tests {
     fn mic_and_system_share_timeline() {
         let engine = RecordingEngine::new();
         engine.inner.live.lock().unwrap().begin();
+        engine.accept_mic_now();
         let in_fmt = Format::float32(48000.0, 1).unwrap();
         // System first (anchor), mic buffer 2 s later → mic padded with 32000 zeros.
         engine.append_system_live(&[0.3; 1600], host_time_for_seconds(100.0));
@@ -674,6 +750,40 @@ mod tests {
         assert!(engine.live_mic_slice(0)[..32000].iter().all(|&s| s == 0.0));
         assert_eq!(engine.live_mic_slice(32000).len(), n - 32000);
         assert!(engine.live_system_slice(1600).is_empty());
+    }
+
+    /// After pause/stop no mic buffer is accepted any more, although the unit stops on the
+    /// mic queue asynchronously; queued mic ops run in request order.
+    #[test]
+    fn mic_buffers_dropped_after_stop_request() {
+        let engine = RecordingEngine::new();
+        engine.inner.live.lock().unwrap().begin();
+        let fmt = Format::float32(48000.0, 1).unwrap();
+        let buf = PcmBuffer::from_channels(&fmt, &[&[0.25; 480]]).unwrap();
+        // Nothing started yet → rejected.
+        engine.on_mic_buffer(&buf, host_time_for_seconds(10.0));
+        assert_eq!(engine.live_mic_count(), 0);
+        engine.accept_mic_now();
+        engine.on_mic_buffer(&buf, host_time_for_seconds(10.0));
+        let n = engine.live_mic_count();
+        assert!(n > 0);
+        let gen_before = engine.inner.retry_gen.load(Ordering::SeqCst);
+        engine.cancel_retry_and_stop_mic();
+        assert_eq!(engine.inner.retry_gen.load(Ordering::SeqCst), gen_before + 1);
+        engine.on_mic_buffer(&buf, host_time_for_seconds(10.01));
+        assert_eq!(engine.live_mic_count(), n);
+        // The queued stop has run once a later sync op returns (serial queue order).
+        let probe = engine.clone();
+        engine.inner.mic_queue.exec_sync(move || assert!(!probe.inner.mic.lock().unwrap().is_running()));
+        // A start requested before that stop (older epoch) is skipped without touching CoreAudio.
+        let stale = engine.inner.mic_epoch.load(Ordering::SeqCst) - 1;
+        engine.start_mic_op(MIC_RETRIES, stale);
+        assert!(!engine.inner.mic.lock().unwrap().is_running());
+        assert_ne!(
+            engine.inner.accept_epoch.load(Ordering::SeqCst),
+            engine.inner.mic_epoch.load(Ordering::SeqCst),
+            "buffers stay rejected"
+        );
     }
 
     #[test]

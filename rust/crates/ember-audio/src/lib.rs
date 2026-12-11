@@ -26,3 +26,13 @@ pub use calldetect::{CallDetectEvent, CallDetectService, CallDetectState, CallEv
 pub(crate) fn logger(category: &str) -> ember_platform::log::Logger {
     ember_platform::log::Logger::new(category)
 }
+
+/// Diagnostic level logging cadence: the first 3 cycles, then every 1000th (~10 s).
+pub(crate) fn should_log_cycle(cycle: u64) -> bool {
+    cycle < 3 || cycle.is_multiple_of(1000)
+}
+
+/// `n=… rms=… peak=…` of a sample block (levels only — never sample content).
+pub(crate) fn level_summary(samples: &[f32]) -> String {
+    format!("n={} rms={:.4} peak={:.3}", samples.len(), AudioLevel::rms(samples), AudioLevel::peak(samples))
+}

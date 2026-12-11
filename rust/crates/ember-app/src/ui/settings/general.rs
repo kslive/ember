@@ -111,8 +111,12 @@ fn launch_at_login_card(cx: &Ctx) -> View {
     let toggle = {
         let (get, set, approval, b) = (vs.launch_at_login.clone(), vs.launch_at_login.clone(), vs.launch_needs_approval.clone(), cx.deps.backend.clone());
         Binding::new(move || get.get(), move |on| {
-            set.set(b.set_launch_at_login(on));
-            approval.set(b.launch_needs_approval());
+            set.set(on);
+            let (set, approval) = (set.clone(), approval.clone());
+            b.set_launch_at_login(on, Box::new(move |enabled, needs| {
+                set.set(enabled);
+                approval.set(needs);
+            }));
         })
     };
     let approve = vs.launch_needs_approval.get().then(|| {
@@ -143,8 +147,11 @@ fn launch_at_login_card(cx: &Ctx) -> View {
     {
         let (on, approval, b) = (vs.launch_at_login.clone(), vs.launch_needs_approval.clone(), cx.deps.backend.clone());
         v = v.on_appear(move || {
-            on.set(b.launch_at_login());
-            approval.set(b.launch_needs_approval());
+            let (on, approval) = (on.clone(), approval.clone());
+            b.load_launch_at_login(Box::new(move |enabled, needs| {
+                on.set(enabled);
+                approval.set(needs);
+            }));
         });
     }
     v
@@ -201,18 +208,17 @@ fn calendar_card(cx: &Ctx) -> View {
     .spacing(10.0)]);
     {
         let (access, b) = (cx.vs.calendar_access.clone(), cx.deps.backend.clone());
-        v = v.on_appear(move || access.set(b.calendar_access()));
+        v = v.on_appear(move || {
+            let access = access.clone();
+            b.load_calendar_access(Box::new(move |a| access.set(a)));
+        });
         let (access, b, st) = (cx.vs.calendar_access.clone(), cx.deps.backend.clone(), s.clone());
         v = v.on_change(enabled, move || {
             if !st.with(|s| s.calendar_titles_enabled()) {
                 return;
             }
-            if b.calendar_access() == CalendarAccess::NotDetermined {
-                let (access, b2) = (access.clone(), b.clone());
-                b.request_calendar_access(Box::new(move || access.set(b2.calendar_access())));
-            } else {
-                access.set(b.calendar_access());
-            }
+            let access = access.clone();
+            b.request_calendar_access(Box::new(move |a| access.set(a)));
         });
     }
     v

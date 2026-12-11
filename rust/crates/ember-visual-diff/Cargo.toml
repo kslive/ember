@@ -21,6 +21,8 @@ ember-core = { workspace = true }
 ember-app = { path = "../ember-app", features = ["dev"], optional = true }
 objc2 = { workspace = true }
 objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-metal = "0.3"
 objc2-quartz-core = { workspace = true }
 objc2-core-foundation = { workspace = true }
 objc2-core-graphics = { workspace = true }

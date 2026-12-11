@@ -4,6 +4,7 @@
 //! The app supplies capture access and UI sinks through [`LiveHost`]; the loops run on the caller's
 //! thread (spawn one) until the [`Cancel`] token fires or recording ends.
 
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -175,6 +176,7 @@ fn report_failure(host: &Arc<dyn LiveHost>, output: &Mutex<TinyLiveTranscript>, 
         }
         o.reported_error = true;
     }
+    crate::diag::log().error(&format!("tinyasr live failed: {message}"));
     host.report_tinyasr_live_failure(message);
 }
 
@@ -235,6 +237,8 @@ fn consume_tinyasr_audio(
         let s = stream.clone();
         cancel.on_cancel(move || s.stop())
     };
+    let (fed, max_peak, commits, partials) = (Cell::new(0usize), Cell::new(0f32), Cell::new(0usize), Cell::new(0usize));
+    crate::diag::log().notice(&format!("tinyasr live {source:?}: stream started"));
     let result = (|| -> Result<(), TinyASRError> {
         let mut cursor = 0usize;
         let mut committed: Vec<TranscriptSegment> = Vec::new();
@@ -253,6 +257,10 @@ fn consume_tinyasr_audio(
                     return Err(TinyASRError::Cancelled);
                 }
                 let updates = stream.push(block)?;
+                fed.set(fed.get() + block.len());
+                max_peak.set(max_peak.get().max(crate::diag::peak(block)));
+                commits.set(commits.get() + updates.iter().map(|u| u.committed.len()).sum::<usize>());
+                partials.set(partials.get() + updates.iter().filter(|u| u.partial.is_some()).count());
                 if cancel.is_cancelled() {
                     return Err(TinyASRError::Cancelled);
                 }
@@ -295,6 +303,14 @@ fn consume_tinyasr_audio(
         Ok(())
     })();
     stream.stop();
+    crate::diag::log().notice(&format!(
+        "tinyasr live {source:?}: fed {:.1}s peak={:.4} commits={} partials={} end={:?}",
+        fed.get() as f64 / 16000.0,
+        max_peak.get(),
+        commits.get(),
+        partials.get(),
+        result.as_ref().err()
+    ));
     match result {
         Ok(()) | Err(TinyASRError::Cancelled) => {}
         Err(e) => {

@@ -8,6 +8,7 @@ mod backend;
 mod components;
 mod general;
 mod models;
+pub mod preview;
 mod recording;
 mod updates;
 
@@ -68,21 +69,26 @@ pub trait SettingsBackend {
     fn audio_inputs(&self) -> Vec<DeviceOption>;
     fn audio_outputs(&self) -> Vec<DeviceOption>;
     // SettingsStore secrets + DeepSeekClient
+    /// Cached `SettingsStore.deepseekKey() != nil` view of the key: never blocks the main thread
+    /// (the first read returns `None` until the background load lands, then invalidates).
     fn deepseek_key(&self) -> Option<String>;
+    /// Fresh read of the key off the main thread; `done` runs on the main thread.
+    fn load_deepseek_key(&self, done: Box<dyn FnOnce(Option<String>)>);
     fn set_deepseek_key(&self, key: &str);
     fn delete_deepseek_key(&self);
     /// `DeepSeekClient.listModels(key:)`; `done` runs on the main thread.
     fn list_deepseek_models(&self, key: String, done: Box<dyn FnOnce(Result<Vec<String>, ()>)>);
-    // LaunchAtLogin
-    fn launch_at_login(&self) -> bool;
-    /// Returns the ACTUAL state after the attempt.
-    fn set_launch_at_login(&self, on: bool) -> bool;
-    fn launch_needs_approval(&self) -> bool;
+    // LaunchAtLogin (SMAppService status = XPC: always off the main thread)
+    /// `(LaunchAtLogin.isEnabled, LaunchAtLogin.needsApproval)`; `done` runs on the main thread.
+    fn load_launch_at_login(&self, done: Box<dyn FnOnce(bool, bool)>);
+    /// `LaunchAtLogin.setEnabled(on)`, then the ACTUAL `(isEnabled, needsApproval)` on the main thread.
+    fn set_launch_at_login(&self, on: bool, done: Box<dyn FnOnce(bool, bool)>);
     fn open_login_items_settings(&self);
     // CalendarTitles
-    fn calendar_access(&self) -> CalendarAccess;
-    /// `CalendarTitles.requestAccess()`; `done` runs on the main thread.
-    fn request_calendar_access(&self, done: Box<dyn FnOnce()>);
+    /// `CalendarTitles.accessStatus()`; `done` runs on the main thread.
+    fn load_calendar_access(&self, done: Box<dyn FnOnce(CalendarAccess)>);
+    /// `requestAccess()` when still undetermined, then `accessStatus()`; `done` runs on the main thread.
+    fn request_calendar_access(&self, done: Box<dyn FnOnce(CalendarAccess)>);
     fn open_calendar_privacy(&self);
     // Files
     /// `NSOpenPanel` (folder when `directory`, else one `.md` file).

@@ -21,6 +21,9 @@ objc2-metal = "0.3"
 serde_json = { workspace = true }
 png = "0.18"
 
+[dev-dependencies]
+dispatch2 = { workspace = true }
+
 
 [[example]]
 name = "native-demo"
@@ -29,3 +32,20 @@ path = "examples/native_demo.rs"
 [[example]]
 name = "calib-field"
 path = "examples/calib_field.rs"
+
+[[test]]
+name = "accessibility"
+harness = false
+
+# Real AppKit dispatch (offscreen window, synthesized NSEvents) needs the main thread.
+[[test]]
+name = "reentrancy"
+harness = false
+
+[[test]]
+name = "liveness"
+harness = false
+
+[[test]]
+name = "render_identity"
+harness = false

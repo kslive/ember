@@ -278,11 +278,12 @@ impl AppModel {
 
         // 3. Final transcript choice.
         let choice = choose_final(engine, segs, &mic_segs, &sys_segs);
-        log().info(&format!("final source={} live={} repass={}", choice.final_source, choice.live_len, choice.repass_len));
+        log().notice(&format!("final source={} live={} repass={}", choice.final_source, choice.live_len, choice.repass_len));
         segs = choice.segments;
 
         // 4. File-mix fallback only if both live and re-pass produced nothing.
         if segs.is_empty() {
+            log().notice("final transcript empty → mixed-file fallback");
             let mixed = self.recorder.recordings_dir().join(format!("{id}.m4a"));
             let (m, s) = (mic.clone(), system.clone());
             let audio = run_blocking("mix", move || AudioMixer::mix(m.as_deref(), s.as_deref(), &mixed)).await;
@@ -298,6 +299,7 @@ impl AppModel {
         {
             self.show_toast(message, ToastTone::Error);
         }
+        log().notice(&format!("transcript saved: {} segments (engine={model_id})", segs.len()));
         self.store.borrow_mut().save_transcript(id, &segs);
         self.bump_revision();
         remove(&mic);
@@ -331,14 +333,17 @@ impl AppModel {
             let hi = segs.iter().map(|s| s.end_seconds).fold(f64::NEG_INFINITY, f64::max);
             if segs.is_empty() { "—".into() } else { format!("{lo:.1}–{hi:.1}s") }
         }
-        log().info(&format!(
-            "channels mic={:.1}s ({} segs {}) system={:.1}s ({} segs {})",
+        let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        log().notice(&format!(
+            "channels mic={:.1}s ({} segs {}) system={:.1}s ({} segs {}) peak mic={:.4} system={:.4}",
             mic.len() as f64 / 16000.0,
             mic_segs.len(),
             rng(mic_segs),
             sys.len() as f64 / 16000.0,
             sys_segs.len(),
-            rng(sys_segs)
+            rng(sys_segs),
+            peak(mic),
+            peak(sys)
         ));
     }
 

@@ -575,8 +575,12 @@ impl PlatformApi for FakePlatform {
     fn calendar_access(&self) -> Access {
         Access::Denied
     }
-    fn request_calendar_access(&self) {
+    fn request_calendar_access(&self, done: Box<dyn FnOnce(bool) + Send>) {
         self.journal.push("calendar.request");
+        done(false);
+    }
+    fn launch_at_login_state(&self) -> (bool, bool) {
+        (false, false)
     }
     fn calendar_event_title(&self, _at: SystemTime) -> Option<String> {
         self.calendar_title.lock().unwrap().clone()

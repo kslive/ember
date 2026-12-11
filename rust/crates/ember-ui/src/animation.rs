@@ -117,6 +117,19 @@ impl Animation {
         d / self.speed.max(1e-6)
     }
 
+    /// (bezier, duration) of a cross-fade following this animation: the curve itself for timing
+    /// curves; for springs a fit of the spring's progress up to 99.9 % (`spring_fade`).
+    pub fn fade_timing(&self) -> ([f64; 4], f64) {
+        match self.curve {
+            Curve::Timing { c, duration } => (c, duration / self.speed.max(1e-6)),
+            _ => {
+                let (k, c) = self.spring_params().unwrap();
+                let (b, d) = spring_fade(k, c);
+                (b, d / self.speed.max(1e-6))
+            }
+        }
+    }
+
     pub fn is_repeating(&self) -> bool {
         self.repeat.is_some()
     }
@@ -227,8 +240,19 @@ pub fn spring_value(k: f64, c: f64, target: f64, t: f64) -> f64 {
     target + x
 }
 
+/// Per-spring memo: ((k bits, c bits), value). Apps use a handful of springs.
+type SpringMemo<T> = std::cell::RefCell<Vec<((u64, u64), T)>>;
+
 /// Time until the oscillation stays within 0.1 % of the target (approximates CA's settlingDuration).
 pub fn spring_settling_duration(k: f64, c: f64) -> f64 {
+    thread_local! {
+        /// The 2400-step simulation runs once per (k, c).
+        static CACHE: SpringMemo<f64> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (k.to_bits(), c.to_bits());
+    if let Some(d) = CACHE.with(|m| m.borrow().iter().find(|(kk, _)| *kk == key).map(|(_, d)| *d)) {
+        return d;
+    }
     let mut last_out = 0.0;
     let mut t = 0.0;
     while t < 10.0 {
@@ -237,7 +261,64 @@ pub fn spring_settling_duration(k: f64, c: f64) -> f64 {
         }
         t += 1.0 / 240.0;
     }
-    last_out + 1.0 / 240.0
+    let d = last_out + 1.0 / 240.0;
+    CACHE.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 64 {
+            m.clear();
+        }
+        m.push((key, d));
+    });
+    d
+}
+
+/// A cross-fade following the spring (CATransition takes a bezier, not a spring): the time the
+/// spring's progress first reaches 99.9 % (overshoot is meaningless for a fade) and the cubic
+/// bezier (y ≤ 1) best fitting the progress over that time — least squares over a grid of
+/// control points, once per (k, c).
+pub fn spring_fade(k: f64, c: f64) -> ([f64; 4], f64) {
+    thread_local! {
+        static CACHE: SpringMemo<([f64; 4], f64)> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let key = (k.to_bits(), c.to_bits());
+    if let Some(b) = CACHE.with(|m| m.borrow().iter().find(|(kk, _)| *kk == key).map(|(_, b)| *b)) {
+        return b;
+    }
+    let settle = spring_settling_duration(k, c);
+    let step = 1.0 / 240.0;
+    let mut d = step;
+    while d < settle && spring_value(k, c, 1.0, d) < 0.999 {
+        d += step;
+    }
+    const N: usize = 24;
+    let target: Vec<(f64, f64)> = (1..=N)
+        .map(|i| {
+            let x = i as f64 / (N + 1) as f64;
+            (x, spring_value(k, c, 1.0, x * d).clamp(0.0, 1.0))
+        })
+        .collect();
+    let err = |b: [f64; 4]| target.iter().map(|(x, y)| (bezier_value(b, *x) - y).powi(2)).sum::<f64>();
+    let mut best = (f64::INFINITY, [0.0, 0.0, 0.58, 1.0]);
+    for i in 0..=6 {
+        for j in 2..=10 {
+            for l in 1..=9 {
+                let b = [i as f64 * 0.1, j as f64 * 0.1, l as f64 * 0.1, 1.0];
+                let e = err(b);
+                if e < best.0 {
+                    best = (e, b);
+                }
+            }
+        }
+    }
+    let fade = (best.1, d);
+    CACHE.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 64 {
+            m.clear();
+        }
+        m.push((key, fade));
+    });
+    fade
 }
 
 /// Cubic bezier timing value y(x) for control points c (Newton + bisection).
@@ -317,6 +398,20 @@ impl Transition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring_fade_follows_the_spring() {
+        for a in [Animation::spring(0.35, 0.85), Animation::spring(0.55, 1.0), Animation::spring(0.32, 0.7)] {
+            let (k, c) = a.spring_params().unwrap();
+            let (b, d) = a.fade_timing();
+            assert!(d <= spring_settling_duration(k, c) + 1e-9);
+            for i in 1..10 {
+                let x = i as f64 / 10.0;
+                let s = spring_value(k, c, 1.0, x * d).clamp(0.0, 1.0);
+                assert!((bezier_value(b, x) - s).abs() < 0.06, "{a:?} at {x}: bezier {} spring {s}", bezier_value(b, x));
+            }
+        }
+    }
 
     #[test]
     fn spring_params_match_research_table() {

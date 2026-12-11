@@ -7,6 +7,7 @@ pub mod whisper;
 
 mod audio_file;
 mod cancel;
+mod diag;
 mod filters;
 mod giga;
 mod native_work;

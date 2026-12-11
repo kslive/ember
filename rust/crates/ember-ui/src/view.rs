@@ -359,10 +359,8 @@ pub(crate) enum Modifier {
     CoordinateSpace(Rc<str>),
     AlignmentGuideH(HAlign, Rc<dyn Fn(Size) -> f64>),
     AlignmentGuideV(VAlign, Rc<dyn Fn(Size) -> f64>),
-    // Accessibility values are carried for the AppKit accessibility bridge (not implemented yet).
-    #[allow(dead_code)]
+    /// Carried onto `RNode`s for the accessibility bridge (`accessibility.rs`).
     AccessibilityHidden(bool),
-    #[allow(dead_code)]
     AccessibilityLabel(Rc<str>),
     TextSelection(bool),
     IgnoresSafeArea,
