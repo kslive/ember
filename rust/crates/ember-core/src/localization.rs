@@ -256,7 +256,8 @@ pub static RUST_ONLY_STRINGS: &[(&str, &str, &str)] = &[
     ("toast.glmFellBack", "GLM unavailable — using the local model", "GLM недоступен — работает локальная модель"),
     ("whatsnew2.close", "Close", "Закрыть"),
     ("whatsnew2.cta", "Let's go", "Поехали"),
-    ("whatsnew2.stat.speech", "speech model", "модель речи"),
+    ("whatsnew2.stat.hours", "after hours of use", "после часов работы"),
+    ("whatsnew2.stat.idle", "memory at idle", "памяти в покое"),
     ("whatsnew2.stat.switch", "to switch meetings", "переключение встреч"),
     (
         "whatsnew2.subtitle",

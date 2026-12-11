@@ -65,7 +65,7 @@ fn main() {
             let outside: Vec<&(String, Rect)> = texts.iter().filter(|(_, r)| !inside(r)).collect();
             check(format!("{tag}: every text inside the window {outside:?}"), outside.is_empty());
             let find = |s: &str| texts.iter().find(|(x, _)| x == s).map(|(_, r)| *r);
-            for key in ["whatsnew2.title", "whatsnew2.subtitle", "whatsnew2.cta", "whatsnew2.stat.speech", "whatsnew2.stat.switch"] {
+            for key in ["whatsnew2.title", "whatsnew2.subtitle", "whatsnew2.cta", "whatsnew2.stat.idle", "whatsnew2.stat.hours", "whatsnew2.stat.switch"] {
                 check(format!("{tag}: '{key}' shown"), find(&t(lang, key)).is_some());
             }
             check(format!("{tag}: «2.0» shown"), find("2.0").is_some());
