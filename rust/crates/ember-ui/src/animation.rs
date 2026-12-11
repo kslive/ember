@@ -43,6 +43,13 @@ pub const EASE_OUT: [f64; 4] = [0.0, 0.0, 0.58, 1.0];
 pub const EASE_IN_OUT: [f64; 4] = [0.42, 0.0, 0.58, 1.0];
 pub const LINEAR: [f64; 4] = [0.0, 0.0, 1.0, 1.0];
 
+/// SwiftUI (macOS 14+) `Animation.default`.
+impl Default for Animation {
+    fn default() -> Animation {
+        Animation::spring(0.55, 1.0)
+    }
+}
+
 impl Animation {
     fn timing(c: [f64; 4], duration: f64) -> Animation {
         Animation { curve: Curve::Timing { c, duration }, delay: 0.0, speed: 1.0, repeat: None }
@@ -68,10 +75,6 @@ impl Animation {
     }
     pub fn interpolating_spring(stiffness: f64, damping: f64) -> Animation {
         Animation { curve: Curve::Interpolating { stiffness, damping }, delay: 0.0, speed: 1.0, repeat: None }
-    }
-    /// SwiftUI (macOS 14+) `Animation.default`.
-    pub fn default() -> Animation {
-        Animation::spring(0.55, 1.0)
     }
     pub fn repeat_forever(mut self, autoreverses: bool) -> Animation {
         self.repeat = Some(Repeat { count: None, autoreverses });

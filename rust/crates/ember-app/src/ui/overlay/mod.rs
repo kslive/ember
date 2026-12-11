@@ -44,6 +44,8 @@ struct Inner {
     /// The panel's TOP-RIGHT corner in screen coords; the panel is pinned to it.
     anchor: Cell<Option<NSPoint>>,
     repin_timer: RefCell<Option<Timer>>,
+    /// Deferred shrink to the content size once the running transition has finished.
+    shrink_timer: RefCell<Option<Timer>>,
 }
 
 /// `OverlayController` (:85-207). Installed into the model with `AppModel::set_overlay`.
@@ -62,6 +64,7 @@ impl OverlayController {
                 ui: OverlayUi::new(),
                 anchor: Cell::new(None),
                 repin_timer: RefCell::new(None),
+                shrink_timer: RefCell::new(None),
             }),
         }
     }
@@ -90,12 +93,13 @@ impl OverlayController {
         host.set_movable_by_background(true);
         let panel = OverlayPanel::new(&host.ns_view());
         let weak = Rc::downgrade(&self.inner);
-        // `sizingOptions = [.preferredContentSize]`: the panel hugs the content's ideal size.
-        host.on_ideal_size(move |size, _| {
-            if let Some(inner) = weak.upgrade()
-                && let Some(m) = &*inner.mounted.borrow()
-            {
-                m.panel.set_content_size(NSSize::new(size.width, size.height));
+        // `sizingOptions = [.preferredContentSize]`: the panel hugs the content's ideal size. During
+        // an animated transition SwiftUI's container holds the UNION of the outgoing and incoming
+        // views until the transition ends — growth applies at once, a shrink (the 0.16 s fold)
+        // only after the animation finished, so the folding card is never clipped.
+        host.on_ideal_size(move |size, anim| {
+            if let Some(inner) = weak.upgrade() {
+                inner.apply_content_size(NSSize::new(size.width, size.height), anim);
             }
         });
         // A user drag (didMove) re-learns the pin.
@@ -130,6 +134,31 @@ impl OverlayController {
 }
 
 impl Inner {
+    /// Resizes the panel to the content's ideal `size`: immediately when nothing shrinks or the
+    /// update is not animated; otherwise the union size now and `size` once `anim` is over.
+    fn apply_content_size(self: &Rc<Self>, size: NSSize, anim: Option<Animation>) {
+        self.shrink_timer.borrow_mut().take();
+        let Some(m) = &*self.mounted.borrow() else { return };
+        let cur = m.panel.frame().size;
+        let shrinks = size.width < cur.width - 0.5 || size.height < cur.height - 0.5;
+        let hold = anim.filter(|a| !a.is_repeating() && a.duration() > 0.0);
+        match hold {
+            Some(a) if shrinks => {
+                let union = NSSize::new(size.width.max(cur.width), size.height.max(cur.height));
+                m.panel.set_content_size(union);
+                let weak = Rc::downgrade(self);
+                *self.shrink_timer.borrow_mut() = Some(Timer::once(a.duration(), move || {
+                    if let Some(inner) = weak.upgrade()
+                        && let Some(m) = &*inner.mounted.borrow()
+                    {
+                        m.panel.set_content_size(size);
+                    }
+                }));
+            }
+            _ => m.panel.set_content_size(size),
+        }
+    }
+
     /// The bloom direction follows the screen quadrant of the pin.
     fn update_bloom_anchor(&self, corner: NSPoint) {
         let Some(vis) = visible_frame_for(corner) else {

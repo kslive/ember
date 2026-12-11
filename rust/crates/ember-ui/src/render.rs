@@ -132,7 +132,12 @@ fn animate(layer: &CALayer, key: &str, old: Option<&AnyObject>, to: &AnyObject, 
     layer.addAnimation_forKey(&anim, Some(&NSString::from_str(key)));
 }
 
-pub(crate) fn transform_for(e: &Effect2D, size: Size, extra: Option<(f64, f64, f64, UnitPoint, f64, f64)>) -> CATransform3D {
+/// Extra transition transform: (scale x, scale y, rotation, anchor, offset x, offset y).
+pub(crate) type TransitionExtra = (f64, f64, f64, UnitPoint, f64, f64);
+/// Sublayer order bucket: (parent mount id or plane root, plane).
+type OrderKey = (Option<(u64, u32)>, u32);
+
+pub(crate) fn transform_for(e: &Effect2D, size: Size, extra: Option<TransitionExtra>) -> CATransform3D {
     // Matrix about the anchor, relative to the layer centre (anchorPoint 0.5, 0.5).
     let mut m = Affine::identity();
     let ax = (e.anchor.x - 0.5) * size.width;
@@ -214,6 +219,131 @@ fn identity3d() -> CATransform3D {
     Affine::identity().to_3d()
 }
 
+// ---------------------------------------------------------------- shadow distribution
+
+/// SwiftUI draws `.shadow` like every other non-composited effect: per display-list item. Each
+/// leaf (shape, text, image, canvas, native) — or a group-forming subtree (`.compositingGroup()`,
+/// `.drawingGroup()`, `.blur`, `.mask`, scroll view) — gets its own shadow, painted right below
+/// the item and above everything drawn before it, so a card's children cast their shadows onto
+/// the card. Clips (`.clipShape`) inside the scope clip the items but not their shadows.
+///
+/// Core Animation draws the shadow of a layer's composite, so the shadow is moved from the scope
+/// node onto every item; clips between the scope and the items move to the items' content
+/// (`RNode::content_clip`) so the item layers' shadows stay unclipped. A scope whose shape can't be
+/// expressed that way (an item that already has a shadow, a group-forming item under a hoisted
+/// clip, a non-invertible transform under a clip) keeps the composite shadow.
+pub(crate) fn distribute_shadows(n: &mut RNode) {
+    for c in &mut n.children {
+        distribute_shadows(c);
+    }
+    if let RKind::Scroll(sc) = &mut n.kind
+        && let Some(content) = Rc::get_mut(&mut sc.content) {
+            distribute_shadows(content);
+        }
+    if let Some(s) = n.shadow.clone() {
+        // One modifier per container node: a plain container whose only effect is the shadow.
+        let plain = n.kind_is_group() && !n.group_opacity && n.blur == 0.0 && n.mask.is_none() && n.clip.is_none();
+        if plain && scope_ok(n, false) {
+            n.shadow = None;
+            scope_apply(n, &[], &s, 1.0, Affine::identity());
+        }
+    }
+}
+
+impl RNode {
+    fn kind_is_group(&self) -> bool {
+        matches!(self.kind, RKind::Group)
+    }
+}
+
+impl Affine {
+    fn inverse(self) -> Option<Affine> {
+        let det = self.a * self.d - self.b * self.c;
+        if det.abs() < 1e-12 {
+            return None;
+        }
+        let (a, b, c, d) = (self.d / det, -self.b / det, -self.c / det, self.a / det);
+        Some(Affine { a, b, c, d, tx: -(self.tx * a + self.ty * c), ty: -(self.tx * b + self.ty * d) })
+    }
+}
+
+/// Content-bearing or group-forming node: receives the shadow as a whole.
+fn is_shadow_item(n: &RNode) -> bool {
+    !n.kind_is_group() || n.group_opacity || n.blur > 0.0 || n.mask.is_some() || n.shadow.is_some()
+}
+
+/// Clip of a plain container (moved onto the items of an enclosing shadow scope).
+fn hoistable_clip(n: &RNode) -> bool {
+    n.clip.is_some() && !is_shadow_item(n)
+}
+
+fn scope_ok(n: &RNode, clipped: bool) -> bool {
+    n.children.iter().all(|c| {
+        let clipped = clipped || hoistable_clip(c);
+        if clipped && (c.effect.sx == 0.0 || c.effect.sy == 0.0) {
+            return false;
+        }
+        if !is_shadow_item(c) {
+            return scope_ok(c, clipped);
+        }
+        // Nested shadows need two layers; CA masks and filters also apply to a layer's own shadow;
+        // group-forming items can't take a content-only clip.
+        c.shadow.is_none() && c.mask.is_none() && c.blur == 0.0 && c.content_clip.is_none() && !(clipped && (c.kind_is_group() || matches!(c.kind, RKind::Scroll(_)) || c.clip.is_some()))
+    })
+}
+
+/// Child-local → parent coordinates of `c`'s layer (anchor at the centre, `effect` transform).
+fn placement(c: &RNode) -> Affine {
+    let (hw, hh) = (c.frame.width() / 2.0, c.frame.height() / 2.0);
+    let t = transform_for(&c.effect, c.frame.size, None);
+    let m = Affine { a: t.m11, b: t.m12, c: t.m21, d: t.m22, tx: t.m41, ty: t.m42 };
+    Affine::translate(-hw, -hh).then(m).then(Affine::translate(c.frame.origin.x + hw, c.frame.origin.y + hh))
+}
+
+fn transformed(p: &CGPath, m: Affine) -> Option<CFRetained<CGPath>> {
+    let t = objc2_core_foundation::CGAffineTransform { a: m.a, b: m.b, c: m.c, d: m.d, tx: m.tx, ty: m.ty };
+    // SAFETY: `t` outlives the call.
+    unsafe { CGPath::new_copy_by_transforming_path(Some(p), &t) }
+}
+
+/// `fade`: opacity of plain containers between the scope and `n`'s children. SwiftUI applies an
+/// item's opacity after its shadow (the shadow never shows through translucent content), so the
+/// containers' opacity moves onto the items, which fade shadow + content as one group.
+/// `lin`: linear part of the transforms between the scope and `n` (CA draws a layer's shadow in
+/// the layer's own space; SwiftUI's offset/radius are in the scope's space).
+fn scope_apply(n: &mut RNode, clips: &[CFRetained<CGPath>], s: &RShadow, fade: f64, lin: Affine) {
+    for c in &mut n.children {
+        let place = placement(c);
+        let mut cc: Vec<CFRetained<CGPath>> = match place.inverse() {
+            Some(inv) => clips.iter().filter_map(|p| transformed(p, inv)).collect(),
+            None => Vec::new(),
+        };
+        let lin = Affine { tx: 0.0, ty: 0.0, ..place }.then(lin);
+        if hoistable_clip(c)
+            && let Some(shape) = c.clip.take() {
+                cc.push(shape.path_in(Rect::from_origin_size(Point::ZERO, c.frame.size)).cg_path());
+            }
+        if is_shadow_item(c) {
+            let mut own = s.clone();
+            if let Some(inv) = lin.inverse() {
+                own.x = s.x * inv.a + s.y * inv.c;
+                own.y = s.x * inv.b + s.y * inv.d;
+                own.radius = s.radius * (inv.a * inv.d - inv.b * inv.c).abs().sqrt();
+            }
+            c.shadow = Some(own);
+            c.content_clip = cc.into_iter().reduce(|a, b| CGPath::new_copy_by_intersecting_path(Some(&a), Some(&b), false).unwrap_or(a));
+            c.opacity *= fade;
+            if c.opacity < 1.0 {
+                c.group_opacity = true;
+            }
+        } else {
+            let f = fade * c.opacity;
+            c.opacity = 1.0;
+            scope_apply(c, &cc, s, f, lin);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- content description
 
 #[derive(Clone, Debug, PartialEq)]
@@ -254,11 +384,12 @@ struct ShapeGeom {
 
 fn shape_geometry(shape: &Shape, draw: &ShapeDraw, size: Size) -> ShapeGeom {
     let full = Rect::from_origin_size(Point::ZERO, size);
-    let rect = match draw {
-        ShapeDraw::StrokeBorder(_, s) => full.inset(s.line_width / 2.0, s.line_width / 2.0),
-        _ => full,
+    let path = match draw {
+        // `strokeBorder` strokes the shape inset by half the line width.
+        ShapeDraw::StrokeBorder(_, s) => shape.inset_path_in(full, s.line_width / 2.0),
+        _ => shape.path_in(full),
     };
-    ShapeGeom { simple: shape.simple(full), path: shape.path_in(rect) }
+    ShapeGeom { simple: shape.simple(full), path }
 }
 
 // ---------------------------------------------------------------- mounted state
@@ -285,12 +416,15 @@ struct Mounted {
     mask: Option<Box<Reconciler>>,
     text: Option<Rc<TextLayout>>,
     native_alpha: f64,
+    /// A hoisted scope clip is installed as the content layer's mask (non-gradient contents).
+    content_clipped: bool,
 }
 
 /// Where natives and plane roots live (window host: NSView planes; snapshot: one root layer).
 pub(crate) trait Sink {
     fn plane_root(&mut self, index: u32) -> Retained<CALayer>;
     /// A native view at `abs` (host coordinates) placed after plane `plane`.
+    #[allow(clippy::too_many_arguments)] // one native view placement: identity, spec, node, frame, plane, alpha, animation
     fn native(&mut self, key: u64, spec: &Rc<dyn NativeSpec>, node: &RNode, abs: Rect, plane: u32, alpha: f64, anim: Option<Animation>) -> bool;
     fn begin(&mut self) {}
     fn end(&mut self, _planes: u32) {}
@@ -313,7 +447,7 @@ pub(crate) struct Reconciler {
     frame_no: u64,
     pub scheme: ColorScheme,
     ghosts: Rc<RefCell<Vec<Ghost>>>,
-    order: HashMap<(Option<(u64, u32)>, u32), Vec<Retained<CALayer>>>,
+    order: HashMap<OrderKey, Vec<Retained<CALayer>>>,
     planes_used: u32,
     /// Absolute frames of interactive nodes (for hit testing / popovers), refreshed each update.
     pub abs_frames: HashMap<u64, Rect>,
@@ -392,8 +526,8 @@ impl Reconciler {
     fn mount<'a>(&mut self, n: &'a RNode, _parent_hint: Option<(u64, u32)>, abs_parent: Point, alpha: f64, parent_anim: Option<Animation>, w: &mut Walk<'a>, sink: &mut dyn Sink) {
         let abs = Point::new(abs_parent.x + n.frame.origin.x, abs_parent.y + n.frame.origin.y);
         let abs_rect = Rect::from_origin_size(abs, n.frame.size);
-        if n.lazy_rows {
-            if let Some(v) = w.visible {
+        if n.lazy_rows
+            && let Some(v) = w.visible {
                 let margin = v.height().max(200.0);
                 let vv = Rect::new(v.min_x() - margin, v.min_y() - margin, v.width() + 2.0 * margin, v.height() + 2.0 * margin);
                 if !vv.intersects(&abs_rect) {
@@ -401,7 +535,6 @@ impl Reconciler {
                     return;
                 }
             }
-        }
         if n.interaction.is_some() || n.explicit_id.is_some() {
             self.abs_frames.insert(n.key, abs_rect);
         }
@@ -467,9 +600,9 @@ impl Reconciler {
             m.anim = anim;
             m.transition = n.transition.clone();
             update_content(m, n, scheme, a, scale, fresh);
-            if sink.snapshot_mode() {
-                if let RKind::Native { spec, cx } = &n.kind {
-                    if let Some(img) = crate::native::render_native_image(spec, cx, n.frame.size, scheme, scale) {
+            if sink.snapshot_mode()
+                && let RKind::Native { spec, cx } = &n.kind
+                    && let Some(img) = crate::native::render_native_image(spec, cx, n.frame.size, scheme, scale) {
                         let l = CALayer::new();
                         configure_new_layer(&l);
                         l.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: n.frame.size.width, height: n.frame.size.height } });
@@ -477,8 +610,6 @@ impl Reconciler {
                         unsafe { l.setContents(Some(obj(&*img))) };
                         m.content = Some(l);
                     }
-                }
-            }
             if let Some(mask) = &n.mask {
                 let rec = m.mask.get_or_insert_with(|| Box::new(Reconciler::new(scheme)));
                 rec.scheme = scheme;
@@ -492,15 +623,15 @@ impl Reconciler {
                 // Path clips own the mask slot (set in apply_container).
             }
             m.native_alpha = alpha;
+            apply_content_clip(m, n, scale);
         }
         // Insertion transition (topmost inserted node only).
-        if fresh && parent_existed {
-            if let Some(a) = n.transition.as_ref().and_then(|t| t.animation).or(anim) {
+        if fresh && parent_existed
+            && let Some(a) = n.transition.as_ref().and_then(|t| t.animation).or(anim) {
                 let effects = n.transition.as_ref().map(|t| t.insertion.clone()).unwrap_or_else(|| vec![TransitionEffect::Opacity]);
                 let m = self.mounted.get(&id).unwrap();
                 run_transition(&m.layer, n, &effects, &a, true);
             }
-        }
         let layer = self.mounted.get(&id).unwrap().layer.clone();
         self.order.entry((parent, w.plane)).or_default().push(layer);
         // Children.
@@ -617,14 +748,12 @@ impl Reconciler {
     /// Sets/clears the selection highlight of a mounted Text.
     pub fn set_text_selection(&self, key: u64, sel: Option<(usize, usize, [f64; 4])>) {
         for ((k, _), m) in self.mounted.iter() {
-            if *k == key {
-                if let Some(c) = &m.content {
-                    if let Some(dl) = c.downcast_ref::<DrawLayer>() {
+            if *k == key
+                && let Some(c) = &m.content
+                    && let Some(dl) = c.downcast_ref::<DrawLayer>() {
                         *dl.ivars().selection.borrow_mut() = sel;
                         c.setNeedsDisplay();
                     }
-                }
-            }
         }
     }
 
@@ -654,6 +783,44 @@ fn new_mounted(layer: Retained<CALayer>, parent: Option<(u64, u32)>, frame: u64,
         mask: None,
         text: None,
         native_alpha: 1.0,
+        content_clipped: false,
+    }
+}
+
+/// Shape-layer mask filling `path` on a layer of `size`.
+fn clip_mask_layer(path: &CGPath, size: CGSize, scale: f64) -> Retained<CAShapeLayer> {
+    let ml = CAShapeLayer::new();
+    ml.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size });
+    ml.setPath(Some(path));
+    ml.setFillColor(Some(&CGColor::new_srgb(0.0, 0.0, 0.0, 1.0)));
+    ml.setContentsScale(scale);
+    ml
+}
+
+/// Installs/removes `RNode::content_clip` on a non-gradient content layer (gradients merge it into
+/// their shape mask in `update_content`).
+fn apply_content_clip(m: &mut Mounted, n: &RNode, scale: f64) {
+    let Some(c) = &m.content else {
+        m.content_clipped = false;
+        return;
+    };
+    if matches!(m.content_desc, ContentDesc::Gradient { .. }) {
+        m.content_clipped = false;
+        return;
+    }
+    match &n.content_clip {
+        Some(clip) => {
+            let f = c.frame();
+            if let Some(local) = transformed(clip, Affine::translate(-f.origin.x, -f.origin.y)) {
+                unsafe { c.setMask(Some(&clip_mask_layer(&local, f.size, scale))) };
+                m.content_clipped = true;
+            }
+        }
+        None if m.content_clipped => {
+            unsafe { c.setMask(None) };
+            m.content_clipped = false;
+        }
+        None => {}
     }
 }
 
@@ -670,8 +837,8 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
     if m.frame != f || m.created == m.seen && m.frame == Rect::ZERO {
         let pos = Point::new(f.mid_x(), f.mid_y());
         let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: f.size.width, height: f.size.height } };
-        if let Some(a) = anim {
-            if m.frame != Rect::ZERO {
+        if let Some(a) = anim
+            && m.frame != Rect::ZERO {
                 let old_pos = ns_point(Point::new(m.frame.mid_x(), m.frame.mid_y()));
                 if m.frame.mid_x() != pos.x || m.frame.mid_y() != pos.y {
                     animate(l, "position", Some(&old_pos), &ns_point(pos), &a);
@@ -681,7 +848,6 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
                     animate(l, "bounds", Some(&old_b), &ns_rect(bounds), &a);
                 }
             }
-        }
         l.setBounds(bounds);
         l.setPosition(CGPoint { x: pos.x, y: pos.y });
         if let Some(c) = &m.content {
@@ -689,14 +855,13 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
             if let ContentDesc::Plain { rect, .. } | ContentDesc::Gradient { rect, .. } = &m.content_desc {
                 cr = cg_rect(rect);
             }
-            if let Some(a) = anim {
-                if m.frame != Rect::ZERO {
+            if let Some(a) = anim
+                && m.frame != Rect::ZERO {
                     let old = ns_point(Point::new(m.frame.size.width / 2.0, m.frame.size.height / 2.0));
                     let _ = old;
                     animate(c, "position", None, &ns_point(Point::new(cr.origin.x + cr.size.width / 2.0, cr.origin.y + cr.size.height / 2.0)), &a);
                     animate(c, "bounds", None, &ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: cr.size }), &a);
                 }
-            }
             c.setFrame(cr);
         }
         m.frame = f;
@@ -811,7 +976,7 @@ fn scheme_of(_c: &Color) -> ColorScheme {
     ColorScheme::Dark
 }
 
-fn transition_target(n_size: Size, effects: &[TransitionEffect]) -> (f64, Option<(f64, f64, f64, UnitPoint, f64, f64)>) {
+fn transition_target(n_size: Size, effects: &[TransitionEffect]) -> (f64, Option<TransitionExtra>) {
     let mut opacity = 1.0;
     let (mut sx, mut sy, mut anchor, mut tx, mut ty) = (1.0, 1.0, UnitPoint::CENTER, 0.0, 0.0);
     for e in effects {
@@ -958,7 +1123,18 @@ fn describe(n: &RNode) -> (ContentDesc, Option<crate::shape::PathData>) {
                             }
                             _ => (ContentDesc::Path { path_key, rect: Rect::from_origin_size(Point::ZERO, size), fill: None, stroke: Some((c, st.clone())), trim: *trim }, Some(g.path)),
                         },
-                        other => (ContentDesc::Gradient { rect: Rect::from_origin_size(Point::ZERO, size), paint: other, mask: GradMask::Stroke(path_key, st.clone()) }, Some(g.path)),
+                        other => {
+                            // `.stroke` paints half the line width outside the frame (more at
+                            // miter joins): grow the gradient layer so CA doesn't cut it off.
+                            let pad = if border {
+                                0.0
+                            } else {
+                                let join = if matches!(st.line_join, LineJoin::Miter) { st.miter_limit.max(1.0) } else { 1.0 };
+                                (st.line_width / 2.0 * join).ceil() + 1.0
+                            };
+                            let rect = Rect::new(-pad, -pad, size.width + 2.0 * pad, size.height + 2.0 * pad);
+                            (ContentDesc::Gradient { rect, paint: other, mask: GradMask::Stroke(path_key, st.clone()) }, Some(g.path.translated(pad, pad)))
+                        }
                     }
                 }
             }
@@ -1040,11 +1216,10 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                 _ => 0,
             };
             if opath_key != Some(new_key) {
-                if let (Some(a), Some(_)) = (a, opath_key) {
-                    if let Some(op) = sl.path() {
+                if let (Some(a), Some(_)) = (a, opath_key)
+                    && let Some(op) = sl.path() {
                         animate(&c, "path", Some(obj(&*op)), obj(&*p), &a);
                     }
-                }
                 sl.setPath(Some(&p));
             }
             let fc = fill.unwrap_or(Color::CLEAR);
@@ -1058,11 +1233,10 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
             match stroke {
                 Some((sc, st)) => {
                     let to = color_obj(sc, scheme);
-                    if let (Some(a), Some((oc, _))) = (a, &ostroke) {
-                        if oc != sc {
+                    if let (Some(a), Some((oc, _))) = (a, &ostroke)
+                        && oc != sc {
                             animate(&c, "strokeColor", Some(obj(&*color_obj(oc, scheme))), obj(&*to), &a);
                         }
-                    }
                     sl.setStrokeColor(Some(&to));
                     sl.setLineWidth(st.line_width);
                     sl.setLineCap(line_cap(st.line_cap));
@@ -1097,34 +1271,50 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
         (ContentDesc::Gradient { rect, paint, mask }, _) => {
             let gl: &CAGradientLayer = unsafe { &*(Retained::as_ptr(&c) as *const CAGradientLayer) };
             c.setFrame(cg_rect(rect));
-            apply_gradient(gl, paint, *rect, scheme, a, &old);
+            let geom = if matches!(mask, GradMask::Stroke(..)) { Rect::from_origin_size(Point::ZERO, n.frame.size) } else { *rect };
+            apply_gradient(gl, paint, *rect, geom, scheme, a, &old);
+            // A hoisted scope clip (content coordinates) is intersected with the shape mask.
+            let clip = n.content_clip.as_ref().and_then(|p| transformed(p, Affine::translate(-rect.min_x(), -rect.min_y())));
             match mask {
                 GradMask::Round { radius, continuous } => {
-                    unsafe { c.setMask(None) };
+                    match &clip {
+                        Some(cl) => unsafe { c.setMask(Some(&clip_mask_layer(cl, cg_rect(rect).size, scale))) },
+                        None => unsafe { c.setMask(None) },
+                    }
                     c.setCornerRadius(*radius);
                     c.setCornerCurve(unsafe { if *continuous { kCACornerCurveContinuous } else { kCACornerCurveCircular } });
                     c.setMasksToBounds(*radius > 0.0);
                 }
                 GradMask::Fill(_) | GradMask::Stroke(..) => {
-                    let ml = CAShapeLayer::new();
-                    ml.setFrame(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: cg_rect(rect).size });
                     let p = path.as_ref().unwrap().cg_path();
-                    ml.setPath(Some(&p));
-                    let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
-                    if let GradMask::Stroke(_, st) = mask {
-                        ml.setFillColor(None);
-                        ml.setStrokeColor(Some(&black));
-                        ml.setLineWidth(st.line_width);
-                        ml.setLineCap(line_cap(st.line_cap));
-                        ml.setLineJoin(line_join(st.line_join));
-                        if !st.dash.is_empty() {
-                            let nums: Vec<Retained<NSNumber>> = st.dash.iter().map(|d| NSNumber::new_f64(*d)).collect();
-                            ml.setLineDashPattern(Some(&NSArray::from_retained_slice(&nums)));
+                    let ml = match (&clip, mask) {
+                        (Some(cl), GradMask::Stroke(_, st)) => {
+                            // SAFETY: null transform = identity.
+                            let outline = unsafe { CGPath::new_copy_by_stroking_path(Some(&p), std::ptr::null(), st.line_width, st.line_cap.cg(), st.line_join.cg(), st.miter_limit) };
+                            let shape = outline.and_then(|o| CGPath::new_copy_by_intersecting_path(Some(&o), Some(cl), false)).unwrap_or_else(|| cl.clone());
+                            clip_mask_layer(&shape, cg_rect(rect).size, scale)
                         }
-                    } else {
-                        ml.setFillColor(Some(&black));
-                    }
-                    ml.setContentsScale(scale);
+                        (Some(cl), _) => {
+                            let shape = CGPath::new_copy_by_intersecting_path(Some(&p), Some(cl), false).unwrap_or_else(|| cl.clone());
+                            clip_mask_layer(&shape, cg_rect(rect).size, scale)
+                        }
+                        (None, _) => {
+                            let ml = clip_mask_layer(&p, cg_rect(rect).size, scale);
+                            if let GradMask::Stroke(_, st) = mask {
+                                let black = CGColor::new_srgb(0.0, 0.0, 0.0, 1.0);
+                                ml.setFillColor(None);
+                                ml.setStrokeColor(Some(&black));
+                                ml.setLineWidth(st.line_width);
+                                ml.setLineCap(line_cap(st.line_cap));
+                                ml.setLineJoin(line_join(st.line_join));
+                                if !st.dash.is_empty() {
+                                    let nums: Vec<Retained<NSNumber>> = st.dash.iter().map(|d| NSNumber::new_f64(*d)).collect();
+                                    ml.setLineDashPattern(Some(&NSArray::from_retained_slice(&nums)));
+                                }
+                            }
+                            ml
+                        }
+                    };
                     unsafe { c.setMask(Some(&ml)) };
                     c.setMasksToBounds(false);
                 }
@@ -1136,8 +1326,8 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
             let changed = m.text.as_ref().map(|t| !Rc::ptr_eq(t, layout)).unwrap_or(true);
             if changed {
                 let same_text = m.text.as_ref().map(|t| t.string == layout.string && t.lines.len() == layout.lines.len()).unwrap_or(false);
-                if let (Some(a), false) = (a, recreate) {
-                    if *crossfade || !same_text || true {
+                if let (Some(a), false) = (a, recreate)
+                    && (*crossfade || !same_text || true) {
                         let tr = CATransition::animation();
                         // SAFETY: static constant.
                         tr.setType(unsafe { kCATransitionFade });
@@ -1147,7 +1337,6 @@ fn update_content(m: &mut Mounted, n: &RNode, scheme: ColorScheme, anim: Option<
                         }
                         c.addAnimation_forKey(&tr, Some(&NSString::from_str("contents")));
                     }
-                }
                 *dl.ivars().content.borrow_mut() = DrawContent::Text(layout.clone());
                 c.setNeedsDisplay();
                 m.text = Some(layout.clone());
@@ -1186,29 +1375,34 @@ fn image_key(s: &crate::view::ImageSource) -> String {
     }
 }
 
-fn apply_gradient(gl: &CAGradientLayer, paint: &Paint, rect: Rect, scheme: ColorScheme, anim: Option<Animation>, old: &ContentDesc) {
-    let (grad, kind) = match paint {
-        Paint::Linear(g) => (&g.gradient, 0),
-        Paint::Radial(g) => (&g.gradient, 1),
-        Paint::Angular(g) => (&g.gradient, 2),
+/// `rect`: the gradient layer's frame; `geom`: the frame the gradient's unit points refer to
+/// (the shape's frame — larger layers hold strokes that spill outside it).
+fn apply_gradient(gl: &CAGradientLayer, paint: &Paint, rect: Rect, geom: Rect, scheme: ColorScheme, anim: Option<Animation>, old: &ContentDesc) {
+    let (colors, mut locs): (Vec<CFRetained<CGColor>>, Vec<f64>) = match paint {
+        Paint::Angular(g) => conic_stops(g, rect, scheme),
+        Paint::Linear(g) => g.gradient.sampled(scheme),
+        Paint::Radial(g) => g.gradient.sampled(scheme),
         _ => return,
-    };
-    let colors: Vec<CFRetained<CGColor>> = grad.stops.iter().map(|s| s.color.cg(scheme)).collect();
+    }
+    .into_iter()
+    .map(|(l, c)| (CGColor::new_srgb(c[0], c[1], c[2], c[3]), l))
+    .unzip();
     let objs: Vec<&AnyObject> = colors.iter().map(|c| obj(&**c)).collect();
     let arr = NSArray::from_slice(&objs);
-    let mut locs: Vec<f64> = grad.stops.iter().map(|s| s.location.0).collect();
+    let (w, h) = (rect.width().max(1e-6), rect.height().max(1e-6));
+    // Unit point of `geom` → unit point of the layer.
+    let unit = |u: UnitPoint| CGPoint { x: (geom.min_x() + u.x * geom.width() - rect.min_x()) / w, y: (geom.min_y() + u.y * geom.height() - rect.min_y()) / h };
     match paint {
         Paint::Linear(g) => {
             gl.setType(unsafe { kCAGradientLayerAxial });
-            gl.setStartPoint(CGPoint { x: g.start.x, y: g.start.y });
-            gl.setEndPoint(CGPoint { x: g.end.x, y: g.end.y });
+            gl.setStartPoint(unit(g.start));
+            gl.setEndPoint(unit(g.end));
         }
         Paint::Radial(g) => {
             gl.setType(unsafe { kCAGradientLayerRadial });
-            gl.setStartPoint(CGPoint { x: g.center.x, y: g.center.y });
-            let w = rect.width().max(1e-6);
-            let h = rect.height().max(1e-6);
-            gl.setEndPoint(CGPoint { x: g.center.x + g.end_radius / w, y: g.center.y + g.end_radius / h });
+            let c = unit(g.center);
+            gl.setStartPoint(c);
+            gl.setEndPoint(CGPoint { x: c.x + g.end_radius / w, y: c.y + g.end_radius / h });
             // CA radial gradients start at radius 0: remap stops into [start, end].
             let span = (g.end_radius - g.start_radius).max(1e-6);
             for l in locs.iter_mut() {
@@ -1216,25 +1410,50 @@ fn apply_gradient(gl: &CAGradientLayer, paint: &Paint, rect: Rect, scheme: Color
             }
         }
         Paint::Angular(g) => {
+            // Sweep origin along +x of the unit square; the stops carry the true angles.
+            let c = unit(g.center);
             gl.setType(unsafe { kCAGradientLayerConic });
-            gl.setStartPoint(CGPoint { x: g.center.x, y: g.center.y });
-            let a = g.start_angle.radians;
-            gl.setEndPoint(CGPoint { x: g.center.x + a.cos() * 0.5, y: g.center.y + a.sin() * 0.5 });
+            gl.setStartPoint(c);
+            gl.setEndPoint(CGPoint { x: c.x + 0.5, y: c.y });
         }
         _ => {}
     }
-    let _ = kind;
     let nums: Vec<Retained<NSNumber>> = locs.iter().map(|l| NSNumber::new_f64(*l)).collect();
     let larr = NSArray::from_retained_slice(&nums);
-    if let (Some(a), ContentDesc::Gradient { paint: op, .. }) = (anim, old) {
-        if op != paint {
-            if let Some(prev) = gl.colors() {
+    if let (Some(a), ContentDesc::Gradient { paint: op, .. }) = (anim, old)
+        && op != paint
+            && let Some(prev) = gl.colors() {
                 animate(gl, "colors", Some(&prev), &arr, &a);
             }
-        }
-    }
     unsafe { gl.setColors(Some(&arr)) };
     gl.setLocations(Some(&larr));
+}
+
+/// Stops (location in turns, straight sRGB colour) of a `CAGradientLayer` conic gradient that
+/// reproduces SwiftUI's `AngularGradient` on a `rect`-sized layer. CA measures conic angles in the
+/// layer's unit coordinate space, so on non-square layers its sweep is stretched; SwiftUI sweeps
+/// true angles in points. The gradient is resampled densely in CA's angle space at the matching
+/// true angle (outside a partial `start…end` range the nearer end colour pads).
+fn conic_stops(g: &crate::color::AngularGradient, rect: Rect, scheme: ColorScheme) -> Vec<(f64, [f64; 4])> {
+    use std::f64::consts::TAU;
+    const SAMPLES: usize = 360;
+    let (w, h) = (rect.width().max(1e-6), rect.height().max(1e-6));
+    let (start, end) = (g.start_angle.radians, g.end_angle.radians);
+    let span = (end - start).max(1e-9);
+    (0..=SAMPLES)
+        .map(|k| {
+            let u = k as f64 / SAMPLES as f64;
+            let phi = u * TAU;
+            let theta = (phi.sin() * h).atan2(phi.cos() * w);
+            // True angle relative to the start, in [0, 2π) (the last sample closes the circle).
+            let mut rel = (theta - start).rem_euclid(TAU);
+            if k == SAMPLES && rel < 1e-9 {
+                rel = TAU;
+            }
+            let t = if rel <= span { rel / span } else if rel - span < TAU - rel { 1.0 } else { 0.0 };
+            (u, g.gradient.color_at(t, scheme))
+        })
+        .collect()
 }
 
 /// Single-plane sink rooted at a layer (snapshots, masks).

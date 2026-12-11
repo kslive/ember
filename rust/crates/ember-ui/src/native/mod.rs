@@ -10,14 +10,14 @@ use objc2::runtime::{AnyObject, NSObject};
 use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSColor, NSColorSpace, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSView};
 use objc2_core_foundation::{CFRetained, CGRect};
-use objc2_core_graphics::{CGBlendMode, CGContext, CGImage};
+use objc2_core_graphics::{CGBlendMode, CGColor, CGContext, CGImage};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 
 use crate::color::{Color, ColorScheme};
 use crate::env::Env;
 use crate::events::{Key, KeyEquivalent, KeyPressResult, Modifiers};
 use crate::font::Font;
-use crate::geometry::{ceil_to_pixel, Proposal, Size};
+use crate::geometry::{Proposal, Size};
 use crate::state::Binding;
 use crate::view::{native, ImageSource, View};
 
@@ -82,12 +82,19 @@ impl NativeView {
     }
 }
 
+/// `ClosureNative` callbacks (`NSViewRepresentable` make / update / sizeThatFits).
+pub type NativeMakeFn = Box<dyn Fn(&NativeCx) -> Retained<NSView>>;
+pub type NativeUpdateFn = Box<dyn Fn(&NSView, &NativeCx)>;
+pub type NativeSizeFn = Box<dyn Fn(Proposal, &Env) -> Size>;
+/// (symbol name, point-size bits, weight bits).
+type SymbolKey = (String, u64, u64);
+
 /// Closure-based `NSViewRepresentable`.
 pub struct ClosureNative {
     pub kind: &'static str,
-    pub make: Box<dyn Fn(&NativeCx) -> Retained<NSView>>,
-    pub update: Box<dyn Fn(&NSView, &NativeCx)>,
-    pub size: Box<dyn Fn(Proposal, &Env) -> Size>,
+    pub make: NativeMakeFn,
+    pub update: NativeUpdateFn,
+    pub size: NativeSizeFn,
 }
 
 impl NativeSpec for ClosureNative {
@@ -249,14 +256,38 @@ fn build_item(mtm: MainThreadMarker, it: &MenuItem) -> Retained<NSMenuItem> {
 
 // ---------------------------------------------------------------- colours / images
 
-/// `NSColor.controlAccentColor` in sRGB (SwiftUI's default tint, used for markdown links).
-pub fn system_accent_color() -> Color {
-    let Some(_mtm) = MainThreadMarker::new() else { return Color::srgb(0.0, 0.478, 1.0, 1.0) };
-    let c = NSColor::controlAccentColor();
-    match c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
-        Some(s) => Color::srgb(s.redComponent(), s.greenComponent(), s.blueComponent(), s.alphaComponent()),
-        None => Color::srgb(0.0, 0.478, 1.0, 1.0),
-    }
+/// `c` resolved in sRGB under `scheme`'s appearance (`None` off the main thread).
+fn appearance_color(c: &NSColor, scheme: ColorScheme) -> Option<[f64; 4]> {
+    MainThreadMarker::new()?;
+    let name = unsafe { if scheme == ColorScheme::Dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua } };
+    let appearance = objc2_app_kit::NSAppearance::appearanceNamed(name)?;
+    let out = std::cell::Cell::new(None);
+    appearance.performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+        if let Some(s) = c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
+            out.set(Some([s.redComponent(), s.greenComponent(), s.blueComponent(), s.alphaComponent()]));
+        }
+    }));
+    out.get()
+}
+
+fn dynamic_system_color(c: &NSColor, light: [u8; 3], dark: [u8; 3]) -> Color {
+    let pick = |scheme, f: [u8; 3]| {
+        let [r, g, b, a] = appearance_color(c, scheme).unwrap_or([f[0] as f64 / 255.0, f[1] as f64 / 255.0, f[2] as f64 / 255.0, 1.0]);
+        Color::srgb(r, g, b, a)
+    };
+    Color::dynamic(pick(ColorScheme::Light, light), pick(ColorScheme::Dark, dark))
+}
+
+/// Markdown link colour of SwiftUI `Text` hosted in a window without `.tint`: `NSColor.linkColor`
+/// (probe: NSHostingView renders links #0068DA light / #419CFF dark, not the user's accent).
+pub fn window_link_color() -> Color {
+    dynamic_system_color(&NSColor::linkColor(), [0, 104, 218], [65, 156, 255])
+}
+
+/// Markdown link colour under `ImageRenderer` (no window): SwiftUI's default `Color.accentColor`
+/// = `NSColor.systemBlue` (probe: #0088FF light / #0091FF dark).
+pub fn renderer_link_color() -> Color {
+    dynamic_system_color(&NSColor::systemBlueColor(), [0, 136, 255], [0, 145, 255])
 }
 
 fn symbol_image(name: &str, point_size: f64, weight: f64) -> Option<Retained<NSImage>> {
@@ -265,11 +296,84 @@ fn symbol_image(name: &str, point_size: f64, weight: f64) -> Option<Retained<NSI
     img.imageWithSymbolConfiguration(&cfg)
 }
 
-thread_local! {
-    static SYMBOL_METRICS: RefCell<HashMap<(String, u64, u64), (Size, f64)>> = RefCell::new(HashMap::new());
+/// CoreUI vector glyph behind an SF Symbol `NSImage` (`NSSymbolImageRep.vectorGlyph`, a
+/// `CUINamedVectorGlyph`). SwiftUI lays symbols out and draws them from this glyph's geometry; the
+/// `NSImage` only exposes whole-point sizes and draws on a pixel-snapped bitmap grid.
+struct SymbolGlyph {
+    glyph: Retained<AnyObject>,
+    /// Frame of `Image(systemName:)`: content bounds, rounded to the glyph's pixel grid.
+    content: Size,
+    /// Ink box origin inside the frame (rounded alignment rect, measured from the top-left).
+    inset: (f64, f64),
+    /// Unrounded ink box height (glyph path units are points × `scale`).
+    ink_height: f64,
+    scale: f64,
+    /// `preferredRenderingMode == hierarchical`: SwiftUI draws secondary/tertiary layers at reduced opacity.
+    hierarchical: bool,
 }
 
-/// (size, baseline from top) of `Image(systemName:)` with `font` (calibrated with the probe).
+fn symbol_glyph(img: &NSImage) -> Option<SymbolGlyph> {
+    let rep = img.representations().firstObject()?;
+    if !rep.class().responds_to(sel!(vectorGlyph)) {
+        return None;
+    }
+    // SAFETY: `vectorGlyph` exists on NSSymbolImageRep (checked above) and returns an object.
+    let glyph: Option<Retained<AnyObject>> = unsafe { msg_send![&*rep, vectorGlyph] };
+    let glyph = glyph?;
+    let has = |s| glyph.class().responds_to(s);
+    if ![sel!(contentBounds), sel!(alignmentRect), sel!(alignmentRectUnrounded), sel!(scale), sel!(preferredRenderingMode), sel!(drawInContext:), sel!(numberOfHierarchyLayers), sel!(drawHierarchyLayerAtIndex:inContext:withColorResolver:)]
+        .into_iter()
+        .all(has)
+    {
+        return None;
+    }
+    // SAFETY: selectors checked above; signatures from the CUINamedVectorGlyph method encodings.
+    let (content, align, align_u, scale, mode): (CGRect, CGRect, CGRect, f64, isize) = unsafe {
+        (msg_send![&*glyph, contentBounds], msg_send![&*glyph, alignmentRect], msg_send![&*glyph, alignmentRectUnrounded], msg_send![&*glyph, scale], msg_send![&*glyph, preferredRenderingMode])
+    };
+    Some(SymbolGlyph {
+        glyph,
+        content: Size::new(content.size.width, content.size.height),
+        inset: (align.origin.x, align.origin.y),
+        ink_height: align_u.size.height,
+        scale: if scale > 0.0 { scale } else { 2.0 },
+        hierarchical: mode == 3,
+    })
+}
+
+impl SymbolGlyph {
+    /// Draws the glyph (black; the caller tints with `SourceIn`) into `ctx` (y-up, points) for a frame
+    /// of `slot` points, at SwiftUI's exact sub-pixel position: the ink box sits at the rounded
+    /// alignment inset from the frame's top-left, the content centred in larger slots.
+    fn draw(&self, ctx: &CGContext, slot: Size) {
+        let ox = (slot.width - self.content.width) / 2.0 + self.inset.0;
+        let oy = (slot.height - self.content.height) / 2.0 + self.content.height - self.inset.1 - self.ink_height;
+        CGContext::save_g_state(Some(ctx));
+        CGContext::translate_ctm(Some(ctx), ox, oy);
+        CGContext::scale_ctm(Some(ctx), 1.0 / self.scale, 1.0 / self.scale);
+        CGContext::set_rgb_fill_color(Some(ctx), 0.0, 0.0, 0.0, 1.0);
+        if self.hierarchical {
+            // SwiftUI's hierarchical opacities per level: primary 1, secondary 0.5, tertiary 0.25.
+            let colors = [1.0, 0.5, 0.25].map(|a| CGColor::new_srgb(0.0, 0.0, 0.0, a));
+            let resolver = block2::RcBlock::new(move |_layer: isize, level: isize| -> *const CGColor { &*colors[level.clamp(0, 2) as usize] });
+            // SAFETY: selectors checked in `symbol_glyph`; the resolver keeps its colours alive.
+            let n: usize = unsafe { msg_send![&*self.glyph, numberOfHierarchyLayers] };
+            for i in 0..n {
+                let _: () = unsafe { msg_send![&*self.glyph, drawHierarchyLayerAtIndex: i, inContext: ctx, withColorResolver: &*resolver] };
+            }
+        } else {
+            let _: () = unsafe { msg_send![&*self.glyph, drawInContext: ctx] };
+        }
+        CGContext::restore_g_state(Some(ctx));
+    }
+}
+
+thread_local! {
+    static SYMBOL_METRICS: RefCell<HashMap<SymbolKey, (Size, f64)>> = RefCell::new(HashMap::new());
+}
+
+/// (size, baseline from top) of `Image(systemName:)` with `font`: the glyph's pixel-rounded content
+/// bounds; the baseline sits `NSImage.alignmentRect.origin.y` above the bottom (probe-verified).
 pub fn symbol_metrics(name: &str, font: &Font) -> (Size, f64) {
     let weight = font.weight.map(|w| w.ns_value()).unwrap_or(0.0);
     let k = (name.to_string(), font.size.to_bits(), weight.to_bits());
@@ -278,13 +382,10 @@ pub fn symbol_metrics(name: &str, font: &Font) -> (Size, f64) {
     }
     let v = match symbol_image(name, font.size, weight) {
         Some(img) => {
-            let s = img.size();
             let ar = img.alignmentRect();
-            let size = Size::new(ceil_to_pixel(s.width, 2.0), ceil_to_pixel(s.height, 2.0));
-            // Baseline: the font baseline sits at the bottom of the alignment rect minus the
-            // descent-like inset AppKit reports through the alignment rect origin.
-            let baseline = ceil_to_pixel(s.height - ar.origin.y, 2.0);
-            (size, baseline)
+            // Without CoreUI's glyph: width = alignment width (= content width), height = whole-point image height.
+            let size = symbol_glyph(&img).map(|g| g.content).unwrap_or_else(|| Size::new(ar.size.width, img.size().height));
+            (size, size.height - ar.origin.y)
         }
         None => (Size::ZERO, 0.0),
     };
@@ -316,15 +417,20 @@ pub(crate) fn render_image(source: &ImageSource, size: Size, point_size: f64, we
     }
     let ctx = crate::gfx::bitmap_context(w, h);
     CGContext::scale_ctm(Some(&ctx), scale, scale);
-    let gc = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
-    NSGraphicsContext::saveGraphicsState_class();
-    NSGraphicsContext::setCurrentContext(Some(&gc));
-    let is = img.size();
-    // Centre the image in the slot (symbols: slot == image size).
-    let r = NSRect::new(NSPoint::new((size.width - is.width) / 2.0, (size.height - is.height) / 2.0), NSSize::new(is.width, is.height));
-    let r = if matches!(source, ImageSource::System(_)) { r } else { NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width, size.height)) };
-    img.drawInRect(r);
-    NSGraphicsContext::restoreGraphicsState_class();
+    let glyph = if matches!(source, ImageSource::System(_)) { symbol_glyph(&img) } else { None };
+    if let Some(g) = &glyph {
+        g.draw(&ctx, size);
+    } else {
+        let gc = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&gc));
+        let is = img.size();
+        // Symbols without a CoreUI glyph: centred in the slot; other images fill it.
+        let r = NSRect::new(NSPoint::new((size.width - is.width) / 2.0, (size.height - is.height) / 2.0), NSSize::new(is.width, is.height));
+        let r = if matches!(source, ImageSource::System(_)) { r } else { NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width, size.height)) };
+        img.drawInRect(r);
+        NSGraphicsContext::restoreGraphicsState_class();
+    }
     if let (Some(t), true) = (tint, matches!(source, ImageSource::System(_)) || img.isTemplate()) {
         let [cr, cg, cb, ca] = t.resolve(scheme);
         CGContext::set_blend_mode(Some(&ctx), CGBlendMode::SourceIn);
@@ -337,19 +443,7 @@ pub(crate) fn render_image(source: &ImageSource, size: Size, point_size: f64, we
 
 /// `NSColor.selectedTextBackgroundColor` per scheme (text selection highlight).
 pub(crate) fn selection_color(scheme: ColorScheme) -> [f64; 4] {
-    let c = NSColor::selectedTextBackgroundColor();
-    let appearance = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
-        if scheme == ColorScheme::Dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua }
-    });
-    let out = std::cell::Cell::new([0.7, 0.84, 1.0, 1.0]);
-    if let Some(a) = appearance {
-        a.performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
-            if let Some(s) = c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
-                out.set([s.redComponent(), s.greenComponent(), s.blueComponent(), s.alphaComponent()]);
-            }
-        }));
-    }
-    out.get()
+    appearance_color(&NSColor::selectedTextBackgroundColor(), scheme).unwrap_or([0.7, 0.84, 1.0, 1.0])
 }
 
 /// Puts `text` on the general pasteboard as a plain string.

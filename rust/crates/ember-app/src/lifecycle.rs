@@ -32,6 +32,11 @@ pub struct AppContext {
 /// `AppModel` (DB open + migrations, call detection, recordings purge, notification
 /// authorization, demo purge, degraded toast, launch-at-login default, calendar re-request).
 pub fn launch(mtm: MainThreadMarker) -> AppContext {
+    launch_with(mtm, Services::system())
+}
+
+/// [`launch`] with caller-supplied services (e.g. no-op platform hooks for prompt-free runs).
+pub fn launch_with(mtm: MainThreadMarker, services: Services) -> AppContext {
     // SAFETY: called on the main thread before any service thread exists (Swift: setenv in init).
     unsafe { std::env::set_var("CI_DISABLE_NETWORK_MONITOR", "1") };
     let locale = State::new(LocaleManager::new(None));
@@ -42,7 +47,7 @@ pub fn launch(mtm: MainThreadMarker) -> AppContext {
     let updater = UpdaterModel::system();
     let templates = TemplateStore::new(mtm);
     templates.observe(crate::model::invalidate);
-    let model = AppModel::new(Services::system());
+    let model = AppModel::new(services);
     let onboarded = State::new(ember_core::prefs::standard().bool(ember_core::settings::keys::ONBOARDED).unwrap_or(false));
     AppContext { locale, theme, settings, updater, templates, model, onboarded }
 }

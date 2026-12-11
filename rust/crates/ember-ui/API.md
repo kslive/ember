@@ -74,7 +74,7 @@ fn card(m: &Model) -> View {
 | `.textCase(.uppercase)` | `.text_case(Some(TextCase::Uppercase))` |
 | `.bold()`, `.italic()` | `.bold()`, `.italic()` |
 | `.textSelection(.enabled)` | `.text_selection(true)` |
-| `Rectangle()`, `RoundedRectangle(cornerRadius: r)`, `RoundedRectangle(cornerRadius: r, style: .continuous)`, `Capsule()`, `Circle()`, `Ellipse()` | `Rectangle::new()`, `RoundedRectangle::new(r)`, `RoundedRectangle::new(r).continuous()`, `Capsule::new()`, `Circle::new()`, `Ellipse::new()` |
+| `Rectangle()`, `RoundedRectangle(cornerRadius: r)`, `RoundedRectangle(cornerRadius: r, style: .circular)`, `Capsule()`, `Circle()`, `Ellipse()` | `Rectangle::new()`, `RoundedRectangle::new(r)` (continuous, SwiftUI's default), `RoundedRectangle::new(r).circular()`, `Capsule::new()` (continuous; `.circular()`), `Circle::new()`, `Ellipse::new()` |
 | `Path { p in p.move(to:); p.addLine(to:); p.addQuadCurve(..); p.addArc(..); p.addRoundedRect(..); p.addEllipse(in:) }` | `Path::build(\|p\| { p.move_to(..); p.line_to(..); p.quad_to(..); p.add_arc(..); p.add_rounded_rect(..); p.add_ellipse(..); })` |
 | `shape.fill(style)` | `shape.fill(paint)` |
 | `shape.stroke(style, lineWidth:)` / `StrokeStyle(lineWidth:lineCap:lineJoin:dash:)` | `shape.stroke(paint, StrokeStyle::width(w))` / `StrokeStyle { line_width, line_cap, line_join, dash, dash_phase }` |
@@ -103,7 +103,7 @@ fn card(m: &Model) -> View {
 | `.opacity(x)` | `.opacity(x)` |
 | `.scaleEffect(s)`, `.scaleEffect(s, anchor:)` | `.scale_effect(s)`, `.scale_effect_anchor(sx, sy, anchor)` |
 | `.rotationEffect(.degrees(a), anchor:)` | `.rotation_effect(Angle::degrees(a))`, `.rotation_effect_anchor(a, anchor)` |
-| `.shadow(color:radius:x:y:)` | `.shadow(color, radius, x, y)` (standalone CA shadow layer; radius maps 1:1 to `shadowRadius`, research §6.2) |
+| `.shadow(color:radius:x:y:)` | `.shadow(color, radius, x, y)` (radius maps 1:1 to `CALayer.shadowRadius`; on a non-composited container drawn per child like SwiftUI — children shadow onto the card, clips don't clip shadows; `.compositing_group()` shadows the composite) |
 | `.blur(radius:)` | `.blur(r)` (`CIGaussianBlur` layer filter) |
 | `.clipShape(shape)`, `.clipped()`, `.cornerRadius(r)` | `.clip_shape(shape)`, `.clipped()`, `.corner_radius(r)` |
 | `.mask(view)` / `.mask { … }` | `.mask(view)` |
@@ -337,7 +337,7 @@ pub fn activate();  pub fn terminate();  pub fn reply_to_terminate(bool);
 pub fn set_appearance(Option<ColorScheme>);   pub fn ns_appearance(Option<ColorScheme>) -> Option<Retained<NSAppearance>>;
 pub fn system_color_scheme() -> ColorScheme;  pub fn scheme_of(&NSAppearance) -> ColorScheme;
 pub fn set_main_menu(Vec<MenuItem>);           // top-level items = submenus; "Window"/"Help"/"Services" registered with NSApp
-pub fn default_main_menu(app_name) -> Vec<MenuItem>;   // the menu SwiftUI generates for Ember (§7a)
+pub fn default_main_menu(app_name, window_title, show_main: impl Fn()) -> Vec<MenuItem>;   // the menu SwiftUI generates (§7a)
 pub fn popup_menu_at(items: &[MenuItem], view: &NSView, at: NSPoint);
 // menus: crate::native::{MenuItem, build_menu} (MenuItem::action/destructive/separator/submenu/standard(title, "sel:") .key .enabled .checked)
 
@@ -396,7 +396,8 @@ ProgressView::spinner()        // size from .control_size(..)
   restorable, `isReleasedWhenClosed = false`, contentMinSize 920×632 (600 + 32 pt titlebar safe area), default frame 920×632.
 - Default main menu: Ember (About, Services, Hide ⌘H, Hide Others ⌥⌘H, Show All, Quit ⌘Q) · Edit (Undo ⌘Z, Redo ⇧⌘Z, Cut,
   Copy, Paste, Delete, Select All; AppKit appends AutoFill/Dictation/Emoji) · View (empty; AppKit adds full-screen) · Window
-  (Minimize ⌘M, Zoom, Bring All to Front + window list) · Help (Ember Help ⌘?). No File menu.
+  (Minimize ⌘M, Zoom, —, "Ember" [SwiftUI's own item: stays while the window is closed and reopens it], —, Bring All to Front;
+  the window itself has `isExcludedFromWindowsMenu = true`) · Help (Ember Help ⌘?). No File menu.
 - `.plain` TextField/SecureField: NSTextField / NSSecureTextField, bezeled = bordered = drawsBackground = false, focusRingType
   none, scrollable non-wrapping clipping cell. Host = one line tall (Geist 14 → 18, GeistMono 13 → 17, SF 14 → 17), width of
   the proposal; the field sits at x −2, width +4. Centring inside `.frame(height:)` is ordinary layout.

@@ -67,7 +67,8 @@ fn notes_markdown(md: &str) -> View {
     let lines: Vec<View> = md
         .split('\n')
         .map(|raw| {
-            let line = raw.trim_matches([' ', '\t']);
+            let line = trim_whitespaces(raw);
+            let line = line.as_str();
             if line.is_empty() {
                 Color::CLEAR.into_view().height(3.0)
             } else if let Some(h) = line.strip_prefix("### ") {

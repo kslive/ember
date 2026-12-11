@@ -26,12 +26,11 @@ fn push(out: &mut Vec<TextSpan>, text: &str, st: Style, code: bool, link: &Optio
     if text.is_empty() {
         return;
     }
-    if let Some(last) = out.last_mut() {
-        if last.bold == st.bold && last.italic == st.italic && last.strikethrough == st.strike && last.code == code && last.link == *link {
+    if let Some(last) = out.last_mut()
+        && last.bold == st.bold && last.italic == st.italic && last.strikethrough == st.strike && last.code == code && last.link == *link {
             last.text.push_str(text);
             return;
         }
-    }
     out.push(TextSpan { text: text.to_string(), bold: st.bold, italic: st.italic, strikethrough: st.strike, code, link: link.clone(), ..Default::default() });
 }
 
@@ -73,20 +72,19 @@ fn parse_range(chars: &[char], st: Style, link: Option<String>, out: &mut Vec<Te
             continue;
         }
         // Code span.
-        if c == '`' {
-            if let Some(e) = chars[i + 1..].iter().position(|x| *x == '`') {
+        if c == '`'
+            && let Some(e) = chars[i + 1..].iter().position(|x| *x == '`') {
                 flush(&mut buf, out);
                 let code: String = chars[i + 1..i + 1 + e].iter().collect();
                 push(out, &code, st, true, &link);
                 i += e + 2;
                 continue;
             }
-        }
         // Strong / strike (double delimiters).
         if i + 1 < chars.len() && ((c == '*' && chars[i + 1] == '*') || (c == '_' && chars[i + 1] == '_') || (c == '~' && chars[i + 1] == '~')) {
             let delim = [c, c];
-            if i + 2 < chars.len() && !chars[i + 2].is_whitespace() {
-                if let Some(e) = find_closing(chars, i + 2, &delim) {
+            if i + 2 < chars.len() && !chars[i + 2].is_whitespace()
+                && let Some(e) = find_closing(chars, i + 2, &delim) {
                     flush(&mut buf, out);
                     let mut s2 = st;
                     if c == '~' {
@@ -98,13 +96,12 @@ fn parse_range(chars: &[char], st: Style, link: Option<String>, out: &mut Vec<Te
                     i = e + 2;
                     continue;
                 }
-            }
         }
         // Emphasis.
         if (c == '*' || c == '_') && i + 1 < chars.len() && !chars[i + 1].is_whitespace() {
             let intraword_underscore = c == '_' && i > 0 && chars[i - 1].is_alphanumeric();
-            if !intraword_underscore {
-                if let Some(e) = find_closing(chars, i + 1, &[c]) {
+            if !intraword_underscore
+                && let Some(e) = find_closing(chars, i + 1, &[c]) {
                     let closes_word = c != '_' || e + 1 >= chars.len() || !chars[e + 1].is_alphanumeric();
                     if closes_word {
                         flush(&mut buf, out);
@@ -115,25 +112,21 @@ fn parse_range(chars: &[char], st: Style, link: Option<String>, out: &mut Vec<Te
                         continue;
                     }
                 }
-            }
         }
         // Links [text](url).
-        if c == '[' && link.is_none() {
-            if let Some(close) = find_bracket(chars, i) {
-                if close + 1 < chars.len() && chars[close + 1] == '(' {
-                    if let Some(pe) = chars[close + 2..].iter().position(|x| *x == ')') {
+        if c == '[' && link.is_none()
+            && let Some(close) = find_bracket(chars, i)
+                && close + 1 < chars.len() && chars[close + 1] == '('
+                    && let Some(pe) = chars[close + 2..].iter().position(|x| *x == ')') {
                         flush(&mut buf, out);
                         let url: String = chars[close + 2..close + 2 + pe].iter().collect();
                         parse_range(&chars[i + 1..close], st, Some(url.trim().to_string()), out);
                         i = close + 3 + pe;
                         continue;
                     }
-                }
-            }
-        }
         // Autolinks <scheme:...>.
-        if c == '<' && link.is_none() {
-            if let Some(e) = chars[i + 1..].iter().position(|x| *x == '>') {
+        if c == '<' && link.is_none()
+            && let Some(e) = chars[i + 1..].iter().position(|x| *x == '>') {
                 let inner: String = chars[i + 1..i + 1 + e].iter().collect();
                 if inner.contains("://") && !inner.contains(char::is_whitespace) {
                     flush(&mut buf, out);
@@ -142,7 +135,6 @@ fn parse_range(chars: &[char], st: Style, link: Option<String>, out: &mut Vec<Te
                     continue;
                 }
             }
-        }
         buf.push(c);
         i += 1;
     }

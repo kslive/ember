@@ -135,6 +135,8 @@ impl MainWindow {
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         window.setCollectionBehavior(NSWindowCollectionBehavior::Primary | NSWindowCollectionBehavior::FullScreenNone);
         window.setRestorable(true);
+        // SwiftUI lists its `Window` scene via its own Window-menu item (see `default_main_menu`).
+        window.setExcludedFromWindowsMenu(true);
         if let Some(bg) = &cfg.background {
             window.setBackgroundColor(Some(bg));
         }

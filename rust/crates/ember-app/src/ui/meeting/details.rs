@@ -54,7 +54,6 @@ struct ViewState {
     confirm_regenerate: State<bool>,
     editor_ready: State<bool>,
     template_open: State<bool>,
-    settle: Rc<RefCell<Option<Timer>>>,
 }
 
 #[derive(Clone)]
@@ -228,7 +227,6 @@ pub fn meeting_details_view(props: MeetingDetailsProps) -> View {
             confirm_regenerate: scope.state(|| false),
             editor_ready: scope.state(|| false),
             template_open: scope.state(|| false),
-            settle: scope.retained(|| RefCell::new(None)),
         };
         body(Ctx { p: props.clone(), s })
     })
@@ -572,18 +570,27 @@ fn ready_pane(c: &Ctx) -> View {
     .opacity(if visible { 1.0 } else { 0.0 });
     let skeleton = (!visible).then(|| summary_skeleton().padding_edges(Edges::HORIZONTAL, 16.0));
     let tc = c.clone();
-    let editor_area = ZStack::new(views![web, skeleton]).padding_edges(Edges::HORIZONTAL, 14.0).task(c.p.meeting.id.clone(), move || {
+    // Swift `.task(id: meeting.id)` on the editor area: the settle timer belongs to this scope,
+    // so it is cancelled (dropped) together with the area (processing state, meeting switch).
+    let editor_area = stateful(move |scope| {
+        let settle: Rc<RefCell<Option<Timer>>> = scope.retained(|| RefCell::new(None));
         let c = tc.clone();
-        c.s.editor_ready.set(c.p.editor.controller().is_ready());
-        let id = c.p.meeting.id.clone();
-        // Hold the shimmer for a fixed settle window on EVERY open — a warm webview still
-        // repaints the fresh document (~0.5 s of black + layout jumps).
-        if c.p.editor.settled_id().as_deref() == Some(id.as_str()) {
-            return;
-        }
-        let editor = c.p.editor.clone();
-        *c.s.settle.borrow_mut() = Some(Timer::once(0.55, move || editor.set_settled_id(Some(id.clone()))));
-    });
+        ZStack::new(views![web.clone(), skeleton.clone()]).padding_edges(Edges::HORIZONTAL, 14.0).task(
+            c.p.meeting.id.clone(),
+            move || {
+                c.s.editor_ready.set(c.p.editor.controller().is_ready());
+                let id = c.p.meeting.id.clone();
+                // Hold the shimmer for a fixed settle window on EVERY open — a warm webview still
+                // repaints the fresh document (~0.5 s of black + layout jumps).
+                if c.p.editor.settled_id().as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                let editor = c.p.editor.clone();
+                *settle.borrow_mut() = Some(Timer::once(0.55, move || editor.set_settled_id(Some(id.clone()))));
+            },
+        )
+    })
+    .id(c.p.meeting.id.clone());
     let md_ctx = c.clone();
     let open_button: View = if c.p.sage_installed {
         sage_glow_button(&c.t("meeting.openSage"), move || md_ctx.open_in_sage(&md_ctx.current_markdown())).layout_priority(1.0)

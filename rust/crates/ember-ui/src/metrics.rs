@@ -4,7 +4,7 @@
 use objc2_core_foundation::CFString;
 use objc2_core_graphics::CGContext;
 
-use crate::font::{Font, FontMetrics, FontWeight};
+use crate::font::{Font, FontFamily, FontMetrics};
 use crate::geometry::{Axis, Size};
 
 /// Kind of a view for SwiftUI's per-pair default spacing (`ViewSpacing`).
@@ -79,9 +79,23 @@ pub fn tracking_key(tracking: &'static CFString, _kern: &'static CFString) -> &'
     tracking
 }
 
-/// Markdown inline code font (SwiftUI applies `.monospaced()`).
+/// Markdown inline code font = SwiftUI `.monospaced()` of the current font (probe): system fonts
+/// become SF Mono with the same weight; custom families without a monospaced face (Geist) fall
+/// back to the user fixed-pitch font (Menlo) at the same size — Menlo-Bold when the face is
+/// heavier than regular (Geist-Medium/SemiBold/Bold, `**`code`**`), Menlo-Regular otherwise.
 pub fn code_font(f: &Font) -> Font {
-    Font::system_mono(f.size, f.weight.unwrap_or(FontWeight::Regular))
+    match f.family {
+        FontFamily::System => Font { family: FontFamily::SystemMono, ..f.clone() },
+        FontFamily::SystemMono => f.clone(),
+        FontFamily::Custom(_) => {
+            let mono = Font::user_fixed_pitch(f.size);
+            if f.weight_trait() > 0.0 {
+                mono.bold()
+            } else {
+                mono
+            }
+        }
+    }
 }
 
 /// Whether markdown links are underlined (SwiftUI: no, tint colour only).

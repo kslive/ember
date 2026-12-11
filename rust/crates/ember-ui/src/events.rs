@@ -185,11 +185,91 @@ impl KeyEquivalent {
             },
         }
     }
-    pub(crate) fn matches(&self, ev: &KeyEvent) -> bool {
+    /// Whether `ev` triggers this equivalent with `required` modifiers, like an `NSMenuItem` key
+    /// equivalent: modifiers must match exactly, except that Shift may be implied by the character
+    /// (`"?"` on a US layout is ⇧/; an uppercase letter implies Shift). On a non-Latin layout
+    /// (Russian, Greek…) the character comes from the key's US-QWERTY position, as AppKit does
+    /// for ⌘ shortcuts, so ⌘R still fires on the key labelled "К".
+    pub(crate) fn matches(&self, ev: &KeyEvent, required: Modifiers) -> bool {
+        const SHIFT: u8 = Modifiers::SHIFT.0;
         match self {
-            KeyEquivalent::Char(c) => ev.chars_ignoring_modifiers.to_lowercase() == c.to_lowercase().to_string(),
-            KeyEquivalent::Key(k) => ev.key == Some(*k),
+            KeyEquivalent::Key(k) => ev.key == Some(*k) && ev.modifiers == required,
+            KeyEquivalent::Char(c) => {
+                let shifted = ev.modifiers.0 & SHIFT != 0;
+                if (ev.modifiers.0 & !SHIFT) != (required.0 & !SHIFT) {
+                    return false;
+                }
+                // The character the key types with Shift state but no other modifiers.
+                let typed: Option<char> = {
+                    let mut it = ev.chars_ignoring_modifiers.chars();
+                    match (it.next(), it.next()) {
+                        (Some(ch), None) if ch.is_ascii() => Some(ch),
+                        // Non-Latin layout: the US-QWERTY character of the physical key.
+                        _ => us_qwerty_char(ev.key_code, shifted),
+                    }
+                };
+                let Some(typed) = typed else { return false };
+                if required.contains(Modifiers::SHIFT) || c.is_ascii_uppercase() {
+                    // Explicit or letter-implied Shift: compare case-insensitively.
+                    shifted && typed.eq_ignore_ascii_case(c)
+                } else if shifted {
+                    // Shift only when the equivalent itself is a shifted symbol ("?", "+", …).
+                    typed == *c && !c.is_ascii_alphanumeric()
+                } else {
+                    typed.eq_ignore_ascii_case(c)
+                }
+            }
         }
+    }
+}
+
+/// Character of an ANSI key code on the US-QWERTY layout (letters, digits, punctuation).
+fn us_qwerty_char(code: u16, shift: bool) -> Option<char> {
+    const PLAIN: [(u16, char, char); 47] = [
+        (0, 'a', 'A'), (11, 'b', 'B'), (8, 'c', 'C'), (2, 'd', 'D'), (14, 'e', 'E'), (3, 'f', 'F'), (5, 'g', 'G'), (4, 'h', 'H'),
+        (34, 'i', 'I'), (38, 'j', 'J'), (40, 'k', 'K'), (37, 'l', 'L'), (46, 'm', 'M'), (45, 'n', 'N'), (31, 'o', 'O'), (35, 'p', 'P'),
+        (12, 'q', 'Q'), (15, 'r', 'R'), (1, 's', 'S'), (17, 't', 'T'), (32, 'u', 'U'), (9, 'v', 'V'), (13, 'w', 'W'), (7, 'x', 'X'),
+        (16, 'y', 'Y'), (6, 'z', 'Z'), (29, '0', ')'), (18, '1', '!'), (19, '2', '@'), (20, '3', '#'), (21, '4', '$'), (23, '5', '%'),
+        (22, '6', '^'), (26, '7', '&'), (28, '8', '*'), (25, '9', '('), (27, '-', '_'), (24, '=', '+'), (33, '[', '{'), (30, ']', '}'),
+        (42, '\\', '|'), (41, ';', ':'), (39, '\'', '"'), (43, ',', '<'), (47, '.', '>'), (44, '/', '?'), (50, '`', '~'),
+    ];
+    PLAIN.iter().find(|(k, _, _)| *k == code).map(|&(_, p, s)| if shift { s } else { p })
+}
+
+#[cfg(test)]
+mod key_equivalent_tests {
+    use super::*;
+    const CMD: Modifiers = Modifiers::COMMAND;
+    const CMD_SHIFT: Modifiers = Modifiers(Modifiers::COMMAND.0 | Modifiers::SHIFT.0);
+
+    fn ev(code: u16, chars: &str, modifiers: Modifiers) -> KeyEvent {
+        KeyEvent { key_code: code, characters: chars.into(), chars_ignoring_modifiers: chars.into(), modifiers, key: Key::from_key_code(code), is_repeat: false }
+    }
+
+    #[test]
+    fn latin_and_cyrillic_layouts() {
+        let r = KeyEquivalent::Char('r');
+        assert!(r.matches(&ev(15, "r", CMD), CMD));
+        // Russian layout: the R key types "к".
+        assert!(r.matches(&ev(15, "к", CMD), CMD));
+        let comma = KeyEquivalent::Char(',');
+        assert!(comma.matches(&ev(43, "б", CMD), CMD));
+        assert!(!r.matches(&ev(15, "к", Modifiers::NONE), CMD));
+    }
+
+    #[test]
+    fn shift_is_exact_unless_implied() {
+        let r = KeyEquivalent::Char('r');
+        assert!(!r.matches(&ev(15, "R", CMD_SHIFT), CMD));
+        assert!(r.matches(&ev(15, "R", CMD_SHIFT), CMD_SHIFT));
+        assert!(!r.matches(&ev(15, "r", CMD), CMD_SHIFT));
+        let q = KeyEquivalent::Char('?');
+        assert!(q.matches(&ev(44, "?", CMD_SHIFT), CMD));
+        let comma = KeyEquivalent::Char(',');
+        assert!(!comma.matches(&ev(43, "<", CMD_SHIFT), CMD));
+        let esc = KeyEquivalent::Key(Key::Escape);
+        assert!(esc.matches(&ev(53, "\u{1b}", Modifiers::NONE), Modifiers::NONE));
+        assert!(!esc.matches(&ev(53, "\u{1b}", Modifiers::SHIFT), Modifiers::NONE));
     }
 }
 
@@ -272,7 +352,11 @@ impl Cursor {
             Cursor::Arrow => NSCursor::arrowCursor(),
             Cursor::PointingHand => NSCursor::pointingHandCursor(),
             Cursor::IBeam => NSCursor::IBeamCursor(),
+            // Deprecated in macOS 15; the replacements need 15+ and Ember supports 14.4 (Ember 1.7.1
+            // pushes these same cursors).
+            #[allow(deprecated)]
             Cursor::ResizeLeftRight => NSCursor::resizeLeftRightCursor(),
+            #[allow(deprecated)]
             Cursor::ResizeUpDown => NSCursor::resizeUpDownCursor(),
             Cursor::OpenHand => NSCursor::openHandCursor(),
             Cursor::ClosedHand => NSCursor::closedHandCursor(),

@@ -36,7 +36,11 @@ dampingFraction) / repeatForever; never `.default`.
 | First baseline | round(ascent) | `metrics::baseline_in_line` |
 | Text width | rounded up to 0.5 pt, clamped to a finite width proposal (proposal 0 → 0) | `text::reported_size` |
 | Wrapped line width | includes trailing whitespace of the wrapped line | `text::full_width` |
-| Line breaking | TextKit standard strategy incl. `.pushOut` (no single orphan word on a paragraph's last line) | `text::push_out_orphans` |
+| Line breaking | TextKit standard strategy incl. `.pushOut`: a two-line paragraph whose last line is one word of ≤ 10 UTF-16 units takes the previous line's last word if it fits and the new last line is < 5/3 × the new first line (incl. trailing space); longer paragraphs keep their orphan | `text::push_out_orphans` |
+| Fallback fonts | CJK (PingFang) / emoji runs never grow the line box: height comes from the declared fonts | `text::compute` |
+| Markdown `code` | `.monospaced()`: system → SF Mono same weight; custom family without mono face (Geist) → `userFixedPitchFont` (Menlo), Menlo-Bold when the face is heavier than Regular | `metrics::code_font` |
+| Markdown link colour | no `.tint`: window host → `NSColor.linkColor`; `ImageRenderer` → default accent `systemBlue` (user accent ignored) | `Env::new` / `Env::new_snapshot` |
+| Colour emoji placement | `sbix` image bottom on a half pixel: SwiftUI rounds down on screen, CG up | `text::bitmap_run_shifts` |
 | Height proposal | keeps only the lines that fit, last visible line truncated with "…" | `metrics::lines_fitting_height` |
 | Tracking | applied after every glyph incl. the last | Core Text `kCTTrackingAttributeName` |
 | `.italic()` on Geist | stays upright (no synthetic oblique) | `SYNTHETIC_ITALIC_SKEW = 0` |
@@ -44,6 +48,12 @@ dampingFraction) / repeatForever; never `.default`.
 | ScrollView size | main axis = proposal (content when nil), cross = content | layout `Node::Scroll` |
 | LazyVStack size | width = proposal, height = min(content, finite proposal) | layout lazy stacks |
 | Shadow | `.shadow(radius: r)` ≈ `CALayer.shadowRadius = r` | `SHADOW_RADIUS_FACTOR` |
+| Corner style default | `RoundedRectangle(cornerRadius:)`, `Capsule()`, `.cornerRadius()`, `Path.addRoundedRect` → `.continuous` | `RoundedRectangle::new` / `Capsule::new` continuous, `.circular()` opt-out |
+| Continuous corner curve | iOS 7 Bézier set, extent 1.528665·r; a short side compresses only its axis: extent e = L/r, edge controls 0.96+0.243046(e−1), 0.82+0.091571(e−1) (SwiftUI `path(in:)` dump) | `shape::add_continuous_rrect` |
+| Path element order | rounded rects start at the trailing edge's middle, clockwise on screen (dash/trim phase) | `add_continuous_rrect`, `add_circular_rrect` |
+| `strokeBorder` / `.inset(by:)` | rounded rect radius shrinks by the inset | `Shape::inset_path_in` |
+| Gradient interpolation | premultiplied, gamma-encoded Display P3 (white@.95→green@.6 within 3/255) | `Gradient::color_at` / `sampled` (dense CA stops) |
+| `AngularGradient` | true angles in points (CA conic sweeps unit space → stretched on non-square layers) | `render::conic_stops` |
 
 `cargo test -p ember-ui --test text_metrics` compares every probe text measurement (1820 cases).
 
@@ -56,14 +66,27 @@ dampingFraction) / repeatForever; never `.default`.
 * Content layers: solid rect/rounded-rect/capsule/circle fills and `strokeBorder` → plain `CALayer`
   (background/border/cornerRadius/cornerCurve, animatable); other shapes → `CAShapeLayer`; gradients →
   `CAGradientLayer` (axial/radial/conic) masked by the shape; Text and Canvas → a `drawInContext:`
-  layer drawing Core Text lines / recorded Canvas ops; SF Symbols → rasterised `NSImage` tinted with
-  the foreground.
+  layer drawing Core Text lines / recorded Canvas ops; SF Symbols → the `NSImage`'s CoreUI vector glyph
+  (`CUINamedVectorGlyph`, private, guarded by `respondsToSelector`) drawn like SwiftUI: frame = glyph
+  `contentBounds` (pixel-rounded), baseline `NSImage.alignmentRect.y` above the bottom, ink box at the
+  rounded `alignmentRect` inset from the frame's top-left at sub-pixel precision (the `NSImage` itself
+  snaps to whole pixels), hierarchical-preferred symbols (laptopcomputer, display) with SwiftUI's
+  level opacities 1 / 0.5 / 0.25; tinted with the foreground. Fallback without the glyph: `NSImage`.
 * SwiftUI `.opacity` applies per element (`allowsGroupOpacity = false`) unless `.compositingGroup()`.
 * Native AppKit views (text fields, web view, scroll views, pickers) are subviews of the host view.
   Content painted after a native view goes to the next "plane" (a layer-hosting sibling view above
   it); ancestor containers are mirrored (geometry, opacity, transform, clip — not shadow/blur) so
   dialogs and toasts draw above web views/scroll views like in SwiftUI.
 * Shadows/blur live on standalone layers (AppKit backing layers ignore them, research §5.4).
+* `.shadow` on a non-composited container is drawn per display-list item like SwiftUI
+  (`render::distribute_shadows`, after layout): the shadow moves onto every leaf / group-forming
+  item, clips between the scope and the items become content-only clips (`RNode::content_clip`,
+  the item's shadow stays unclipped), container opacity moves onto the items, which then fade
+  shadow + content as a group (SwiftUI never shows a shadow through translucent content), and the
+  offset/radius are corrected for transforms in between. Scopes containing a nested shadow, a
+  masked or blurred item (CA masks/filters a layer's own shadow) keep the composite shadow.
+* `.stroke` with a gradient grows the gradient layer by half the line width (CA clipped the outer
+  half of the stroke to the frame).
 
 ## Deviations / open items
 
@@ -73,28 +96,35 @@ dampingFraction) / repeatForever; never `.default`.
 * Native views inside a scale transition do not scale (AppKit views cannot be transformed); they fade
   with their container. Affects only the rename dialog text field during its 0.18 s appear.
 
-## Gallery status (2026-12-11, `ember-visual-diff run --area primitives`, refs from `rust/tools/swiftui-ref`)
+## Gallery status (2026-12-11, T22 — `ember-visual-diff run`, all areas)
 
-42 / 47 primitive cases pass (fail threshold: >0.1 % of pixels beyond pixelmatch YIQ 0.1, AA-aware;
-the ticket target ≤ 0.5 % holds for every layout/text case except the two below).
-Report: `rust/target/UIEngine/gallery-report/index.html`. Layout probes: `cargo test -p ember-ui`
-(text metrics 1818/1820, stack/spacer/divider/padding/scroll sizes).
+primitives 47/47, design 45/45, screens 101/103 pass at the strict threshold (>0.1 % of pixels
+beyond pixelmatch YIQ 0.1). Layout probes: `cargo test -p ember-ui` (text metrics 1818/1820).
 
 Residuals (open):
-* `text_markdown` 0.57 % — inline `code` font (SwiftUI's `.monospaced()` on a custom font) and link
-  tint differ; spans otherwise identical.
-* `text_emoji_flags` 0.82 % — colour emoji at `.system(size: 22)` rasterise slightly differently.
-* `sf_symbols` 0.95 % — 1–3 px horizontal drift: SF Symbol size/baseline come from
-  `NSImage.alignmentRect`, SwiftUI uses its own symbol metrics (probe `symbols` section has the
-  ground truth to calibrate `native::symbol_metrics`).
-* `opacity_clip_mask` 1.23 % — `.compositingGroup().opacity(.5)` still blends overlapping circles.
-* `gradient_angular` 4.5 % — blurred conic stroke (SageGlowButton): CAGradientLayer conic + mask +
-  CIGaussianBlur halo is weaker than SwiftUI's.
+* `meeting_summary_skeleton_*` (0.29 % / 0.14 %): the reference captures SageGlowButton's
+  `repeatForever` rotation mid-flight (glint on the right, no blurred halo); the Rust case renders
+  the model state. Not an engine difference — the case needs a frozen animation on both sides.
+* `shell_full_recording_toast_*_light` (0.39 %, passes the screen tolerance): the toast shadow in the
+  reference falls upward inside the full shell render while `ds_toast_light` (component alone) matches.
+* `text_markdown` 0.04 %, `text_emoji_flags` 0.06 % pass; the emoji residual is the bitmap resampling
+  filter (SwiftUI's scaled `sbix` images are ≤ 4/255 softer), below the pixelmatch threshold.
+* SF Symbols: `sf_symbols` passes (0.000 %); symbol frames, baselines and ink match SwiftUI's
+  `Image(systemName:)` across 17 names × 7 font sizes/weights (scratch probe). Residual in
+  `settings_general_*` segment rows (≤ 2 px) comes from the neighbouring Text frame height, not the symbol.
 * Text monospaced wrap widths: 2/1820 probe cases differ by 0.5 pt (float accumulation).
-* `.shadow` on non-composited containers: SwiftUI shadows each child separately (visible inner haze
-  on dialogs/toasts); ember-ui shadows the composite (reported by DesignSystem).
+* Nested shadows inside a shadow scope (`.shadow` inside `.shadow`) keep the composite outer shadow.
 * Measured rules worth knowing: Spacers are excluded from the stack's equal-share division (their
   minimum is reserved, they get the leftovers); stacks place children with the proposal they got
-  during sizing (`placeSubviews(proposal:)`), not their bounds; TextKit push-out only rebalances
-  two-line paragraphs whose orphan is < 25 % of the width; middle truncation keeps
+  during sizing (`placeSubviews(proposal:)`), not their bounds; TextKit push-out: see the table
+  (`Line breaking`); middle truncation keeps
   floor(kept/2) characters at the head.
+
+## Behaviour (T22)
+
+* Key equivalents (`.keyboard_shortcut`) match like `NSMenuItem`: exact modifiers, Shift only when
+  implied by the character; on non-Latin layouts the key's US-QWERTY character (⌘R on "К").
+* Natives created in a frame get `update` again after they join the window, so `.focused` set in the
+  same update as the mount takes effect. `.opacity(0)` never hides a native view (alpha only).
+* `.compositingGroup().opacity()` fades the group as one image (`allowsGroupOpacity` was never set:
+  the mounted state started as "group").

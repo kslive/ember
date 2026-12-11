@@ -37,7 +37,16 @@ pub struct Env {
 }
 
 impl Env {
+    /// Environment of a window-hosted tree (links in `NSColor.linkColor`).
     pub fn new(scheme: ColorScheme) -> Env {
+        Env::with_link_color(scheme, crate::native::window_link_color())
+    }
+    /// Environment of an offscreen `ImageRenderer`-style snapshot (links in the default accent,
+    /// systemBlue — SwiftUI resolves the link tint differently without a window).
+    pub fn new_snapshot(scheme: ColorScheme) -> Env {
+        Env::with_link_color(scheme, crate::native::renderer_link_color())
+    }
+    fn with_link_color(scheme: ColorScheme, link_color: Color) -> Env {
         Env {
             font: None,
             foreground: Paint::Foreground,
@@ -55,7 +64,7 @@ impl Env {
             text_selection: false,
             content_transition_opacity: false,
             control_size: ControlSize::Regular,
-            link_color: crate::native::system_accent_color(),
+            link_color,
             display_scale: crate::metrics::DEFAULT_SCALE,
         }
     }

@@ -149,15 +149,7 @@ impl PathData {
                     }
                     PathEl::Rect(r) => CGMutablePath::add_rect(pp, m, cg_rect(r)),
                     PathEl::RoundedRect { rect, rx, ry, style } => match style {
-                        CornerStyle::Circular => {
-                            let rx = rx.min(rect.width() / 2.0).max(0.0);
-                            let ry = ry.min(rect.height() / 2.0).max(0.0);
-                            if rx <= 0.0 || ry <= 0.0 {
-                                CGMutablePath::add_rect(pp, m, cg_rect(rect))
-                            } else {
-                                CGMutablePath::add_rounded_rect(pp, m, cg_rect(rect), rx, ry)
-                            }
-                        }
+                        CornerStyle::Circular => add_circular_rrect(&p, rect, *rx, *ry),
                         CornerStyle::Continuous => add_continuous_rrect(&p, rect, *rx),
                     },
                     PathEl::Ellipse(r) => CGMutablePath::add_ellipse_in_rect(pp, m, cg_rect(r)),
@@ -172,43 +164,92 @@ pub(crate) fn cg_rect(r: &Rect) -> CGRect {
     CGRect { origin: CGPoint { x: r.origin.x, y: r.origin.y }, size: CGSize { width: r.size.width, height: r.size.height } }
 }
 
-/// Apple's continuous ("squircle") corner, the curve used by `RoundedRectangle(style: .continuous)`
-/// and `CALayer.cornerCurve = .continuous` (control points per corner from the iOS 7 curve).
+/// Apple's continuous ("squircle") corner — `RoundedRectangle(style: .continuous)`, `Capsule()`,
+/// `CALayer.cornerCurve = .continuous`. Coefficients from SwiftUI's own `path(in:)` (dumped on
+/// macOS 26): a corner of radius `r` reaches `1.528665·r` along each edge with the iOS 7 Bézier
+/// set; when the side is too short (half side `L < 1.528665·r`) only that axis is compressed:
+/// extent `e = L / r`, edge control points `0.96 + 0.243046·(e − 1)` and `0.82 + 0.091571·(e − 1)`
+/// (linear in `e`, exact at `e = 1` i.e. a capsule end), the inner curve is unchanged. The radius
+/// itself is clamped to half the shorter side.
 fn add_continuous_rrect(p: &CGMutablePath, r: &Rect, radius: f64) {
+    const FULL: f64 = 1.528_665;
     let (x, y, w, h) = (r.origin.x, r.origin.y, r.width(), r.height());
-    let limit = (w.min(h) / 2.0 / 1.528_665).max(0.0);
-    let rad = radius.min(limit);
+    let rad = radius.min(w / 2.0).min(h / 2.0).max(0.0);
     let pp = Some(p);
     let m: *const CGAffineTransform = std::ptr::null();
+    if rad <= 0.0 {
+        // SAFETY: valid mutable path.
+        unsafe { CGMutablePath::add_rect(pp, m, cg_rect(r)) };
+        return;
+    }
+    // Per axis: (extent, far control, near control) in units of `rad`.
+    let axis = |half: f64| {
+        let e = (half / rad).min(FULL);
+        (e, 0.96 + 0.243_046 * (e - 1.0), 0.82 + 0.091_571 * (e - 1.0))
+    };
+    let (ex, fx, nx) = axis(w / 2.0);
+    let (ey, fy, ny) = axis(h / 2.0);
     let tl = |dx: f64, dy: f64| (x + dx * rad, y + dy * rad);
     let tr = |dx: f64, dy: f64| (x + w - dx * rad, y + dy * rad);
     let br = |dx: f64, dy: f64| (x + w - dx * rad, y + h - dy * rad);
     let bl = |dx: f64, dy: f64| (x + dx * rad, y + h - dy * rad);
+    // From the horizontal edge into the corner, then out along the vertical edge.
+    let h_to_v = [(fx, 0.0), (nx, 0.0), (0.631_493_79, 0.074_911_39), (0.372_823_83, 0.169_059_56), (0.169_059_56, 0.372_823_83), (0.074_911_39, 0.631_493_79), (0.0, ny), (0.0, fy), (0.0, ey)];
+    let v_to_h = [(0.0, fy), (0.0, ny), (0.074_911_39, 0.631_493_79), (0.169_059_56, 0.372_823_83), (0.372_823_83, 0.169_059_56), (0.631_493_79, 0.074_911_39), (nx, 0.0), (fx, 0.0), (ex, 0.0)];
     // SAFETY: valid mutable path.
     unsafe {
-        let (sx, sy) = tl(1.528_665, 0.0);
-        CGMutablePath::move_to_point(pp, m, sx, sy);
-        let (lx, ly) = tr(1.528_665, 0.0);
-        CGMutablePath::add_line_to_point(pp, m, lx, ly);
-        let c = |f: &dyn Fn(f64, f64) -> (f64, f64), pts: [(f64, f64); 9]| {
+        let c = |f: &dyn Fn(f64, f64) -> (f64, f64), pts: &[(f64, f64); 9]| {
             for i in 0..3 {
                 let (ax, ay) = f(pts[i * 3].0, pts[i * 3].1);
                 let (bx, by) = f(pts[i * 3 + 1].0, pts[i * 3 + 1].1);
-                let (ex, ey) = f(pts[i * 3 + 2].0, pts[i * 3 + 2].1);
-                CGMutablePath::add_curve_to_point(pp, m, ax, ay, bx, by, ex, ey);
+                let (cx, cy) = f(pts[i * 3 + 2].0, pts[i * 3 + 2].1);
+                CGMutablePath::add_curve_to_point(pp, m, ax, ay, bx, by, cx, cy);
             }
         };
-        // Top-right corner.
-        c(&tr, [(1.08849296, 0.0), (0.86840694, 0.0), (0.63149379, 0.07491139), (0.37282383, 0.16905956), (0.16905956, 0.37282383), (0.07491139, 0.63149379), (0.0, 0.86840694), (0.0, 1.08849296), (0.0, 1.528_665)]);
-        let (lx, ly) = br(0.0, 1.528_665);
+        // SwiftUI's element order (matters for dashes and trims): start at the middle of the
+        // trailing edge, run clockwise on screen.
+        CGMutablePath::move_to_point(pp, m, x + w, y + h / 2.0);
+        let (lx, ly) = br(0.0, ey);
         CGMutablePath::add_line_to_point(pp, m, lx, ly);
-        c(&br, [(0.0, 1.08849296), (0.0, 0.86840694), (0.07491139, 0.63149379), (0.16905956, 0.37282383), (0.37282383, 0.16905956), (0.63149379, 0.07491139), (0.86840694, 0.0), (1.08849296, 0.0), (1.528_665, 0.0)]);
-        let (lx, ly) = bl(1.528_665, 0.0);
+        c(&br, &v_to_h);
+        let (lx, ly) = bl(ex, 0.0);
         CGMutablePath::add_line_to_point(pp, m, lx, ly);
-        c(&bl, [(1.08849296, 0.0), (0.86840694, 0.0), (0.63149379, 0.07491139), (0.37282383, 0.16905956), (0.16905956, 0.37282383), (0.07491139, 0.63149379), (0.0, 0.86840694), (0.0, 1.08849296), (0.0, 1.528_665)]);
-        let (lx, ly) = tl(0.0, 1.528_665);
+        c(&bl, &h_to_v);
+        let (lx, ly) = tl(0.0, ey);
         CGMutablePath::add_line_to_point(pp, m, lx, ly);
-        c(&tl, [(0.0, 1.08849296), (0.0, 0.86840694), (0.07491139, 0.63149379), (0.16905956, 0.37282383), (0.37282383, 0.16905956), (0.63149379, 0.07491139), (0.86840694, 0.0), (1.08849296, 0.0), (1.528_665, 0.0)]);
+        c(&tl, &v_to_h);
+        let (lx, ly) = tr(ex, 0.0);
+        CGMutablePath::add_line_to_point(pp, m, lx, ly);
+        c(&tr, &h_to_v);
+        CGMutablePath::close_subpath(pp);
+    }
+}
+
+/// Circular rounded rect with SwiftUI's element order (trailing-edge middle, clockwise on screen;
+/// quarter ellipses as cubics like `Path(roundedRect:cornerSize:style: .circular)`).
+fn add_circular_rrect(p: &CGMutablePath, r: &Rect, rx: f64, ry: f64) {
+    const K: f64 = 0.552_284_749_8;
+    let (x, y, w, h) = (r.origin.x, r.origin.y, r.width(), r.height());
+    let rx = rx.min(w / 2.0).max(0.0);
+    let ry = ry.min(h / 2.0).max(0.0);
+    let pp = Some(p);
+    let m: *const CGAffineTransform = std::ptr::null();
+    let (x1, y1) = (x + w, y + h);
+    // SAFETY: valid mutable path.
+    unsafe {
+        if rx <= 0.0 || ry <= 0.0 {
+            CGMutablePath::add_rect(pp, m, cg_rect(r));
+            return;
+        }
+        CGMutablePath::move_to_point(pp, m, x1, y + h / 2.0);
+        CGMutablePath::add_line_to_point(pp, m, x1, y1 - ry);
+        CGMutablePath::add_curve_to_point(pp, m, x1, y1 - ry + K * ry, x1 - rx + K * rx, y1, x1 - rx, y1);
+        CGMutablePath::add_line_to_point(pp, m, x + rx, y1);
+        CGMutablePath::add_curve_to_point(pp, m, x + rx - K * rx, y1, x, y1 - ry + K * ry, x, y1 - ry);
+        CGMutablePath::add_line_to_point(pp, m, x, y + ry);
+        CGMutablePath::add_curve_to_point(pp, m, x, y + ry - K * ry, x + rx - K * rx, y, x + rx, y);
+        CGMutablePath::add_line_to_point(pp, m, x1 - rx, y);
+        CGMutablePath::add_curve_to_point(pp, m, x1 - rx + K * rx, y, x1, y + ry - K * ry, x1, y + ry);
         CGMutablePath::close_subpath(pp);
     }
 }
@@ -346,9 +387,24 @@ impl Shape {
             Shape::Ellipse => p.add_ellipse(r),
             Shape::Path(data) => return (**data).clone(),
             Shape::Custom(f) => return f(r),
-            Shape::Inset(s, d) => return s.path_in(r.inset(*d, *d)),
+            Shape::Inset(s, d) => return s.inset_path_in(r, *d),
         }
         p
+    }
+
+    /// SwiftUI `InsettableShape.inset(by:)` (also what `strokeBorder` strokes): the frame shrinks
+    /// by `d` on every edge and a rounded rectangle's corner radius by `d` (same centre of
+    /// curvature; `RoundedRectangle(11).inset(by: 0.5).path(in:)` dumped from SwiftUI).
+    pub fn inset_path_in(&self, r: Rect, d: f64) -> PathData {
+        let ri = r.inset(d, d);
+        match self {
+            Shape::RoundedRectangle { radius, style } => {
+                let mut p = PathData::new();
+                p.add_rounded_rect(ri, (radius - d).max(0.0), *style);
+                p
+            }
+            other => other.path_in(ri),
+        }
     }
 
     pub(crate) fn simple(&self, r: Rect) -> Option<Simple> {
@@ -363,7 +419,10 @@ impl Shape {
                 Some(Simple::Ellipse(Rect::new(r.mid_x() - d / 2.0, r.mid_y() - d / 2.0, d, d)))
             }
             Shape::Ellipse => Some(Simple::Ellipse(r)),
-            Shape::Inset(s, d) => s.simple(r.inset(*d, *d)),
+            Shape::Inset(s, d) => match &**s {
+                Shape::RoundedRectangle { radius, style } => Shape::RoundedRectangle { radius: (radius - d).max(0.0), style: *style }.simple(r.inset(*d, *d)),
+                other => other.simple(r.inset(*d, *d)),
+            },
             _ => None,
         }
     }
@@ -441,8 +500,8 @@ macro_rules! shape_ctor {
 shape_ctor!(Rectangle, "SwiftUI `Rectangle()`.", Rectangle(Shape::Rectangle));
 shape_ctor!(Circle, "SwiftUI `Circle()`.", Circle(Shape::Circle));
 shape_ctor!(Ellipse, "SwiftUI `Ellipse()`.", Ellipse(Shape::Ellipse));
-shape_ctor!(Capsule, "SwiftUI `Capsule()`.", Capsule(Shape::Capsule { style: CornerStyle::Circular }));
-shape_ctor!(RoundedRectangle, "SwiftUI `RoundedRectangle(cornerRadius:)`.", RoundedRectangle(Shape::RoundedRectangle { radius: 0.0, style: CornerStyle::Circular }));
+shape_ctor!(Capsule, "SwiftUI `Capsule()`.", Capsule(Shape::Capsule { style: CornerStyle::Continuous }));
+shape_ctor!(RoundedRectangle, "SwiftUI `RoundedRectangle(cornerRadius:)`.", RoundedRectangle(Shape::RoundedRectangle { radius: 0.0, style: CornerStyle::Continuous }));
 shape_ctor!(Path, "SwiftUI `Path { … }` used as a shape.", Path(Shape::Path(Rc::new(PathData::new()))));
 
 impl Rectangle {
@@ -450,9 +509,21 @@ impl Rectangle {
         Rectangle(Shape::Rectangle)
     }
 }
+
+impl Default for Rectangle {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl Circle {
     pub fn new() -> Circle {
         Circle(Shape::Circle)
+    }
+}
+
+impl Default for Circle {
+    fn default() -> Self {
+        Self::new()
     }
 }
 impl Ellipse {
@@ -460,21 +531,49 @@ impl Ellipse {
         Ellipse(Shape::Ellipse)
     }
 }
+
+impl Default for Ellipse {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+// SwiftUI's default `RoundedCornerStyle` for `Capsule()`, `RoundedRectangle(cornerRadius:)`,
+// `.cornerRadius(_:)` and `Path.addRoundedRect(in:cornerSize:)` is `.continuous` (measured with
+// `ImageRenderer` on macOS 26: identical pixels to an explicit `.continuous`).
 impl Capsule {
     pub fn new() -> Capsule {
-        Capsule(Shape::Capsule { style: CornerStyle::Circular })
+        Capsule(Shape::Capsule { style: CornerStyle::Continuous })
     }
+    /// `Capsule(style: .continuous)` (the default).
     pub fn continuous(self) -> Capsule {
         Capsule(Shape::Capsule { style: CornerStyle::Continuous })
+    }
+    /// `Capsule(style: .circular)`.
+    pub fn circular(self) -> Capsule {
+        Capsule(Shape::Capsule { style: CornerStyle::Circular })
+    }
+}
+
+impl Default for Capsule {
+    fn default() -> Self {
+        Self::new()
     }
 }
 impl RoundedRectangle {
     pub fn new(radius: f64) -> RoundedRectangle {
-        RoundedRectangle(Shape::RoundedRectangle { radius, style: CornerStyle::Circular })
+        RoundedRectangle(Shape::RoundedRectangle { radius, style: CornerStyle::Continuous })
     }
+    /// `style: .continuous` (the default).
     pub fn continuous(self) -> RoundedRectangle {
+        self.with_style(CornerStyle::Continuous)
+    }
+    /// `style: .circular`.
+    pub fn circular(self) -> RoundedRectangle {
+        self.with_style(CornerStyle::Circular)
+    }
+    fn with_style(self, style: CornerStyle) -> RoundedRectangle {
         match self.0 {
-            Shape::RoundedRectangle { radius, .. } => RoundedRectangle(Shape::RoundedRectangle { radius, style: CornerStyle::Continuous }),
+            Shape::RoundedRectangle { radius, .. } => RoundedRectangle(Shape::RoundedRectangle { radius, style }),
             s => RoundedRectangle(s),
         }
     }

@@ -2,6 +2,9 @@
 
 use std::rc::Rc;
 
+use objc2_core_foundation::CFRetained;
+use objc2_core_graphics::CGPath;
+
 use crate::animation::{Animation, Transition};
 use crate::canvas::CanvasOp;
 use crate::color::{Color, ColorScheme, Paint};
@@ -87,6 +90,9 @@ pub(crate) struct RNode {
     pub shadow: Option<RShadow>,
     pub blur: f64,
     pub clip: Option<Shape>,
+    /// Clip of the node's own content only (node coordinates), below its shadow: clips hoisted
+    /// out of a non-composited `.shadow` scope (see `render::distribute_shadows`).
+    pub content_clip: Option<CFRetained<CGPath>>,
     pub mask: Option<Box<RNode>>,
     pub group_opacity: bool,
     pub z: f64,
@@ -111,6 +117,7 @@ impl RNode {
             shadow: None,
             blur: 0.0,
             clip: None,
+            content_clip: None,
             mask: None,
             group_opacity: false,
             z: 0.0,

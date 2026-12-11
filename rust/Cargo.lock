@@ -595,7 +595,6 @@ name = "ember-ui"
 version = "1.8.0"
 dependencies = [
  "block2",
- "ember-platform",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

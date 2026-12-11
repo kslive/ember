@@ -404,7 +404,7 @@ impl<'a> LayoutCx<'a> {
         let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for (k, v) in &ch {
             let s = self.size(v, *k, env, p);
-            let gx = self.h_guide(v, *k, env, s, a.h);
+            let gx = self.h_guide(v, env, s, a.h);
             let gy = self.v_guide(v, *k, env, s, a.v);
             x0 = x0.min(-gx);
             x1 = x1.max(s.width - gx);
@@ -556,11 +556,10 @@ impl<'a> LayoutCx<'a> {
             if let Some(w) = p.width {
                 out.width = w;
             }
-            if let Some(h) = p.height {
-                if h.is_finite() {
+            if let Some(h) = p.height
+                && h.is_finite() {
                     out.height = out.height.min(h);
                 }
-            }
         }
         out
     }
@@ -572,7 +571,7 @@ impl<'a> LayoutCx<'a> {
             let sz = sizes[i];
             let g = match s.axis {
                 Axis::Horizontal => self.v_guide(v, *k, env, sz, s.v_align),
-                Axis::Vertical => self.h_guide(v, *k, env, sz, s.h_align),
+                Axis::Vertical => self.h_guide(v, env, sz, s.h_align),
             };
             let extent = sz.along(s.axis.other());
             lo = lo.min(-g);
@@ -583,7 +582,7 @@ impl<'a> LayoutCx<'a> {
 
     // ------------------------------------------------------------ alignment guides
 
-    pub fn h_guide(&mut self, v: &View, key: u64, env: &Rc<Env>, s: Size, g: HAlign) -> f64 {
+    pub fn h_guide(&mut self, v: &View, env: &Rc<Env>, s: Size, g: HAlign) -> f64 {
         if let Node::Modified(c, m) = v.node() {
             match m {
                 Modifier::AlignmentGuideH(gg, f) if *gg == g => return f(s),
@@ -594,12 +593,12 @@ impl<'a> LayoutCx<'a> {
                         HAlign::Center => s.width / 2.0,
                         HAlign::Trailing => s.width,
                     }
-                    .min(i.leading + self.h_guide(c, key, env, cs, g).max(0.0) + if g == HAlign::Trailing { i.trailing } else { 0.0 })
+                    .min(i.leading + self.h_guide(c, env, cs, g).max(0.0) + if g == HAlign::Trailing { i.trailing } else { 0.0 })
                     .max(0.0);
                 }
                 Modifier::Env(f) => {
                     let e = self.derive_env(env, f);
-                    return self.h_guide(c, key, &e, s, g);
+                    return self.h_guide(c, &e, s, g);
                 }
                 _ => {}
             }
@@ -734,7 +733,7 @@ impl<'a> LayoutCx<'a> {
             let sz = sizes[i];
             let g = match s.axis {
                 Axis::Horizontal => self.v_guide(v, *k, env, sz, s.v_align),
-                Axis::Vertical => self.h_guide(v, *k, env, sz, s.h_align),
+                Axis::Vertical => self.h_guide(v, env, sz, s.h_align),
             };
             // Cross position: alignment line sits at -lo from the stack's cross origin.
             let cross_total = size.along(s.axis.other());
@@ -860,6 +859,7 @@ impl<'a> LayoutCx<'a> {
         self.place(root, key, &env, Rect::from_origin_size(o, s), p, &ctx, &mut children);
         sort_z(&mut children);
         root_node.children = children;
+        crate::render::distribute_shadows(&mut root_node);
         let frame = Frame { root: root_node, lifecycle: std::mem::take(&mut self.lifecycle), popovers: std::mem::take(&mut self.popovers), shortcuts: std::mem::take(&mut self.shortcuts), ideal_size: ideal };
         (frame, std::mem::take(&mut self.anim_values))
     }
@@ -882,6 +882,7 @@ impl<'a> LayoutCx<'a> {
         (n, c)
     }
 
+    #[allow(clippy::too_many_arguments)] // SwiftUI placeSubviews(in:proposal:) + identity, environment, context, output
     fn place(&mut self, v: &View, key: u64, env: &Rc<Env>, r: Rect, p: Proposal, ctx: &PCtx, out: &mut Vec<RNode>) {
         let r = Rect::new(round_to_pixel(r.origin.x, self.scale), round_to_pixel(r.origin.y, self.scale), r.size.width, r.size.height);
         match v.node() {
@@ -996,11 +997,10 @@ impl<'a> LayoutCx<'a> {
             Node::Button(b) => {
                 let style = ctx.button_style.clone();
                 let body = self.button_body(&b.label, key, &style);
-                if let Some((k, m)) = ctx.shortcut {
-                    if env.enabled {
+                if let Some((k, m)) = ctx.shortcut
+                    && env.enabled {
                         self.shortcuts.push(Shortcut { key: k, modifiers: m, action: b.action.clone() });
                     }
-                }
                 let (mut node, mut nctx) = self.container(key, ctx, r);
                 nctx.shortcut = None;
                 nctx.button_style = None;
@@ -1018,13 +1018,14 @@ impl<'a> LayoutCx<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // SwiftUI placeSubviews(in:proposal:) + identity, environment, context, output
     fn place_zstack(&mut self, ch: &[(u64, View)], a: Alignment, env: &Rc<Env>, r: Rect, p: Proposal, ctx: &PCtx, out: &mut Vec<RNode>) {
         let ch: Vec<&(u64, View)> = ch.iter().filter(|(_, v)| !v.is_empty()).collect();
         let mut sized = Vec::new();
         let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
         for (k, v) in &ch {
             let s = self.size(v, *k, env, p);
-            let gx = self.h_guide(v, *k, env, s, a.h);
+            let gx = self.h_guide(v, env, s, a.h);
             let gy = self.v_guide(v, *k, env, s, a.v);
             x0 = x0.min(-gx);
             x1 = x1.max(s.width - gx);
@@ -1047,9 +1048,10 @@ impl<'a> LayoutCx<'a> {
         sort_z(&mut out[start..]);
     }
 
+    #[allow(clippy::too_many_arguments)] // SwiftUI placeSubviews(in:proposal:) + identity, environment, context, output
     fn place_aligned(&mut self, v: &View, key: u64, env: &Rc<Env>, outer: Rect, a: Alignment, ctx: &PCtx, out: &mut Vec<RNode>) {
         let s = self.size(v, key, env, Proposal::size(outer.size));
-        let gx = self.h_guide(v, key, env, s, a.h);
+        let gx = self.h_guide(v, env, s, a.h);
         let gy = self.v_guide(v, key, env, s, a.v);
         let ogx = match a.h {
             HAlign::Leading => 0.0,
@@ -1084,7 +1086,7 @@ impl<'a> LayoutCx<'a> {
                     )
                 };
                 let cs = self.size(c, key, env, cp);
-                let gx = self.h_guide(c, key, env, cs, f.alignment.h);
+                let gx = self.h_guide(c, env, cs, f.alignment.h);
                 let gy = self.v_guide(c, key, env, cs, f.alignment.v);
                 let ogx = align_factor_h(f.alignment.h) * r.size.width;
                 let ogy = match f.alignment.v {

@@ -83,7 +83,7 @@ fn dot(cx: f64, cy: f64, r: f64) -> IconOp {
 
 fn rrect(x: f64, y: f64, w: f64, h: f64, r: f64) -> PathData {
     let mut p = PathData::new();
-    p.add_rounded_rect(Rect::new(x, y, w, h), r, CornerStyle::Circular);
+    p.add_rounded_rect(Rect::new(x, y, w, h), r, CornerStyle::Continuous);
     p
 }
 

@@ -145,6 +145,83 @@ impl Gradient {
     pub fn stops(stops: Vec<(Color, f64)>) -> Gradient {
         Gradient { stops: stops.into_iter().map(|(c, l)| GradientStop { color: c, location: f64Bits(l) }).collect() }
     }
+
+    /// Colour at `t` (straight-alpha sRGB). SwiftUI interpolates gradient stops premultiplied in
+    /// gamma-encoded Display P3 (measured against `ImageRenderer`: a white@0.95 → green@0.6 sweep
+    /// matches within 3/255, sRGB straight interpolation is 20/255 off); outside the stop range
+    /// the end colours pad.
+    pub(crate) fn color_at(&self, t: f64, scheme: ColorScheme) -> [f64; 4] {
+        let Some(first) = self.stops.first() else { return [0.0; 4] };
+        if t <= first.location.0 {
+            return first.color.resolve(scheme);
+        }
+        for pair in self.stops.windows(2) {
+            let (s0, s1) = (&pair[0], &pair[1]);
+            if t <= s1.location.0 {
+                let span = s1.location.0 - s0.location.0;
+                let f = if span > 0.0 { (t - s0.location.0) / span } else { 1.0 };
+                return mix_premultiplied_p3(s0.color.resolve(scheme), s1.color.resolve(scheme), f);
+            }
+        }
+        self.stops.last().map(|s| s.color.resolve(scheme)).unwrap_or([0.0; 4])
+    }
+
+    /// Dense `(location, straight sRGB colour)` samples reproducing SwiftUI's interpolation with
+    /// a renderer that interpolates straight sRGB between neighbouring samples (CAGradientLayer).
+    pub(crate) fn sampled(&self, scheme: ColorScheme) -> Vec<(f64, [f64; 4])> {
+        const PER_SEGMENT: usize = 24;
+        let mut out = Vec::new();
+        for (i, pair) in self.stops.windows(2).enumerate() {
+            let (l0, l1) = (pair[0].location.0, pair[1].location.0);
+            let (c0, c1) = (pair[0].color.resolve(scheme), pair[1].color.resolve(scheme));
+            let n = if c0 == c1 || l1 <= l0 { 1 } else { PER_SEGMENT };
+            for k in usize::from(i > 0)..=n {
+                let f = k as f64 / n as f64;
+                out.push((l0 + (l1 - l0) * f, mix_premultiplied_p3(c0, c1, f)));
+            }
+        }
+        if out.is_empty() {
+            out.extend(self.stops.iter().map(|s| (s.location.0, s.color.resolve(scheme))));
+        }
+        out
+    }
+}
+
+fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn linear_to_srgb(c: f64) -> f64 {
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// Linear sRGB → linear Display P3 (both D65).
+const SRGB_TO_P3: [[f64; 3]; 3] = [[0.822_462, 0.177_538, 0.0], [0.033_194, 0.966_806, 0.0], [0.017_083, 0.072_397, 0.910_520]];
+/// Linear Display P3 → linear sRGB.
+const P3_TO_SRGB: [[f64; 3]; 3] = [[1.224_940, -0.224_940, 0.0], [-0.042_057, 1.042_057, 0.0], [-0.019_638, -0.078_636, 1.098_274]];
+
+fn convert(c: [f64; 3], m: &[[f64; 3]; 3], decode: fn(f64) -> f64, encode: fn(f64) -> f64) -> [f64; 3] {
+    let l = c.map(decode);
+    [0, 1, 2].map(|i| encode(m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]))
+}
+
+/// Premultiplied interpolation in gamma-encoded Display P3 between straight sRGB colours.
+fn mix_premultiplied_p3(a: [f64; 4], b: [f64; 4], f: f64) -> [f64; 4] {
+    if a == b {
+        return a;
+    }
+    // P3 → sRGB can leave [0, 1] slightly; the sign-preserving power keeps it continuous.
+    let enc = |c: f64| c.signum() * linear_to_srgb(c.abs());
+    let dec = |c: f64| c.signum() * srgb_to_linear(c.abs());
+    let pa = convert([a[0], a[1], a[2]], &SRGB_TO_P3, dec, enc);
+    let pb = convert([b[0], b[1], b[2]], &SRGB_TO_P3, dec, enc);
+    let alpha = a[3] + (b[3] - a[3]) * f;
+    if alpha <= 1e-9 {
+        return [0.0; 4];
+    }
+    let p = [0, 1, 2].map(|i| (pa[i] * a[3] + (pb[i] * b[3] - pa[i] * a[3]) * f) / alpha);
+    let s = convert(p, &P3_TO_SRGB, dec, enc);
+    [s[0].clamp(0.0, 1.0), s[1].clamp(0.0, 1.0), s[2].clamp(0.0, 1.0), alpha]
 }
 
 #[derive(Clone, Debug, PartialEq)]

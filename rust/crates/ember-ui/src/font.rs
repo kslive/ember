@@ -9,9 +9,9 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2_app_kit::NSFont;
-use objc2_core_foundation::{CFRetained, CFURL};
-use objc2_core_text::{CTFont, CTFontManagerRegisterFontsForURL, CTFontManagerScope, CTFontSymbolicTraits};
-use objc2_foundation::{NSString, NSURL};
+use objc2_core_foundation::{CFRetained, CFString, CFURL};
+use objc2_core_text::{kCTFontWeightTrait, CTFont, CTFontManagerRegisterFontsForURL, CTFontManagerScope, CTFontSymbolicTraits};
+use objc2_foundation::{NSNumber, NSString, NSURL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FontWeight {
@@ -99,6 +99,12 @@ impl Font {
         self.italic = true;
         self
     }
+    /// `NSFont.userFixedPitchFont(ofSize:)` (Menlo unless the user changed it): SwiftUI's
+    /// `.monospaced()` fallback for families without a monospaced face (probe: Geist → Menlo).
+    pub fn user_fixed_pitch(size: f64) -> Font {
+        let name = NSFont::userFixedPitchFontOfSize(size).map(|f| f.fontName().to_string());
+        Font::custom(name.as_deref().unwrap_or("Menlo-Regular"), size)
+    }
 
     /// Core Text font for this description (cached per thread).
     pub fn ct_font(&self) -> CFRetained<CTFont> {
@@ -173,6 +179,22 @@ impl Font {
         !unsafe { f.symbolic_traits() }.contains(CTFontSymbolicTraits::TraitItalic)
     }
 
+    /// `kCTFontWeightTrait` of the resolved face (Regular 0, Medium 0.23, Bold 0.4, Light -0.4).
+    pub fn weight_trait(&self) -> f64 {
+        let f = self.ct_font();
+        // SAFETY: CTFontCopyTraits returns a dictionary whose weight value is a CFNumber
+        // (toll-free bridged to NSNumber).
+        unsafe {
+            let traits = f.traits();
+            let v = traits.value(kCTFontWeightTrait as *const CFString as *const std::ffi::c_void);
+            if v.is_null() {
+                0.0
+            } else {
+                (*(v as *const NSNumber)).doubleValue()
+            }
+        }
+    }
+
     pub fn metrics(&self) -> FontMetrics {
         let f = self.ct_font();
         // SAFETY: plain getters.
@@ -234,13 +256,12 @@ pub fn register_ember_fonts() -> Result<(), String> {
 
 /// `Contents/Resources` of the main bundle when bundled, else `rust/resources` of the checkout.
 pub fn resources_dir() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(contents) = exe.parent().and_then(|p| p.parent()) {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(contents) = exe.parent().and_then(|p| p.parent()) {
             let res = contents.join("Resources");
             if contents.file_name().map(|n| n == "Contents").unwrap_or(false) && res.join("fonts").exists() {
                 return res;
             }
         }
-    }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources")
 }

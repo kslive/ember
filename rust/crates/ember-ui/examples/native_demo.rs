@@ -167,7 +167,11 @@ fn launch() {
     check(register_ember_fonts().is_ok(), "Geist fonts registered");
 
     // ---- app menu as SwiftUI generates it (⌘Q etc.)
-    set_main_menu(default_main_menu("Ember"));
+    let shown = Rc::new(Cell::new(0));
+    set_main_menu(default_main_menu("Ember", "Ember", {
+        let shown = shown.clone();
+        move || shown.set(shown.get() + 1)
+    }));
     let main_menu = nsapp.mainMenu().unwrap();
     check(main_menu.numberOfItems() == 5, "main menu App/Edit/View/Window/Help");
     check(nsapp.windowsMenu().is_some() && nsapp.helpMenu().is_some() && nsapp.servicesMenu().is_some(), "Window/Help/Services menus registered");
@@ -177,6 +181,13 @@ fn launch() {
         quit.title().to_string() == "Quit Ember" && quit.keyEquivalent().to_string() == "q" && quit.keyEquivalentModifierMask() == NSEventModifierFlags::Command,
         "Quit Ember ⌘Q → terminate:",
     );
+    let window_menu = nsapp.windowsMenu().unwrap();
+    let wtitles: Vec<String> = window_menu.itemArray().iter().map(|i| i.title().to_string()).collect();
+    check(wtitles == ["Minimize", "Zoom", "", "Ember", "", "Bring All to Front"], &format!("Window menu like SwiftUI {wtitles:?}"));
+    let item = window_menu.itemAtIndex(3).unwrap();
+    // SAFETY: fire the item's own target/action, as a click would.
+    unsafe { nsapp.sendAction_to_from(item.action().unwrap(), item.target().as_deref(), Some(&item)) };
+    check(shown.get() == 1, "Window ▸ Ember → show-main callback");
 
     // ---- appearance switch
     app::set_appearance(Some(ColorScheme::Light));
@@ -275,6 +286,7 @@ fn launch() {
     let inset = window.titlebar_inset();
     check(w.contentMinSize().width == 920.0 && (w.contentMinSize().height - (600.0 + inset)).abs() < 0.5, &format!("contentMinSize 920×(600+{inset}) like SwiftUI"));
     check(!w.isReleasedWhenClosed() && w.frameAutosaveName().to_string() == AUTOSAVE, "kept on close + frame autosave");
+    check(w.isExcludedFromWindowsMenu(), "excluded from AppKit's window list (no duplicate Window ▸ Ember)");
 
     // ---- web editor: the real Ember bundle
     let editor = resources_dir().join("editor");

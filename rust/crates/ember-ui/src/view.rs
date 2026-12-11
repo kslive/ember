@@ -147,13 +147,15 @@ pub(crate) struct ButtonNode {
     pub action: Rc<dyn Fn()>,
     pub label: View,
 }
+/// `Canvas` drawing closure.
+pub(crate) type CanvasDraw = Rc<dyn Fn(&mut GraphicsContext, Size)>;
 
 pub(crate) enum Node {
     Empty,
     Text(Text),
     Shape(ShapeView),
     Image(ImageNode),
-    Canvas(Rc<dyn Fn(&mut GraphicsContext, Size)>),
+    Canvas(CanvasDraw),
     Stack(StackNode),
     ZStack(Alignment, Vec<View>),
     Spacer(Option<f64>),
@@ -328,6 +330,8 @@ pub(crate) enum Modifier {
     ZIndex(f64),
     Hidden,
     Id(u64),
+    /// Hash for an optional skip-relayout optimisation (not used: every subtree re-lays out).
+    #[allow(dead_code)]
     Equatable(u64),
     Transition(Transition),
     Animation(Option<Animation>, u64),
@@ -355,7 +359,10 @@ pub(crate) enum Modifier {
     CoordinateSpace(Rc<str>),
     AlignmentGuideH(HAlign, Rc<dyn Fn(Size) -> f64>),
     AlignmentGuideV(VAlign, Rc<dyn Fn(Size) -> f64>),
+    // Accessibility values are carried for the AppKit accessibility bridge (not implemented yet).
+    #[allow(dead_code)]
     AccessibilityHidden(bool),
+    #[allow(dead_code)]
     AccessibilityLabel(Rc<str>),
     TextSelection(bool),
     IgnoresSafeArea,
@@ -497,7 +504,7 @@ impl IntoView for ZStack {
 }
 
 /// SwiftUI `Spacer`.
-pub struct Spacer(Option<f64>);
+pub struct Spacer;
 
 impl Spacer {
     #[allow(clippy::new_ret_no_self)]

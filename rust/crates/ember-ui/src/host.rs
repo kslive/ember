@@ -259,6 +259,9 @@ pub(crate) struct Surface {
     natives: RefCell<HashMap<u64, NativeMount>>,
     order: RefCell<Vec<(u32, u64)>>,
     seen_natives: RefCell<HashSet<u64>>,
+    /// Natives updated this frame before they were in a window (just created): their update runs
+    /// again after `arrange` so window-dependent state (`.focused` → first responder) applies.
+    windowless_updates: RefCell<Vec<(u64, NativeCx)>>,
     tree: RefCell<Option<Rc<RNode>>>,
     hovered: RefCell<Vec<(u64, Rc<Interaction>)>>,
     drag: RefCell<Option<DragState>>,
@@ -282,6 +285,7 @@ impl Surface {
             natives: RefCell::new(HashMap::new()),
             order: RefCell::new(Vec::new()),
             seen_natives: RefCell::new(HashSet::new()),
+            windowless_updates: RefCell::new(Vec::new()),
             tree: RefCell::new(None),
             hovered: RefCell::new(Vec::new()),
             drag: RefCell::new(None),
@@ -356,6 +360,18 @@ impl Surface {
     }
 
     fn arrange(&self, planes_used: u32) {
+        self.arrange_views(planes_used);
+        let pending = std::mem::take(&mut *self.windowless_updates.borrow_mut());
+        for (key, cx) in pending {
+            let m = self.natives.borrow().get(&key).map(|m| (m.view.clone(), m.spec.clone()));
+            if let Some((view, spec)) = m
+                && view.window().is_some() {
+                    spec.update(&view, &cx);
+                }
+        }
+    }
+
+    fn arrange_views(&self, planes_used: u32) {
         // Drop unused natives.
         let seen = self.seen_natives.borrow().clone();
         let gone: Vec<u64> = self.natives.borrow().keys().filter(|k| !seen.contains(k)).copied().collect();
@@ -380,11 +396,10 @@ impl Surface {
         for (i, (pv, _)) in planes.iter().enumerate() {
             desired.push(Retained::into_super(pv.clone()));
             for (p, k) in order.iter() {
-                if *p as usize == i {
-                    if let Some(m) = natives.get(k) {
+                if *p as usize == i
+                    && let Some(m) = natives.get(k) {
                         desired.push(m.view.clone());
                     }
-                }
             }
         }
         let current = self.view.subviews();
@@ -410,6 +425,7 @@ impl Surface {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors `Sink::native`
     fn mount_native(&self, key: u64, spec: &Rc<dyn NativeSpec>, node: &RNode, abs: Rect, plane: u32, alpha: f64, anim: Option<Animation>) -> bool {
         self.seen_natives.borrow_mut().insert(key);
         self.order.borrow_mut().push((plane, key));
@@ -448,22 +464,21 @@ impl Surface {
         }
         if (view.alphaValue() - alpha).abs() > 1e-6 {
             match (anim, existing) {
-                (Some(a), true) => {
-                    let ctx_block = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
-                        let ctx = unsafe { ctx.as_ref() };
-                        ctx.setDuration(a.duration());
-                    });
-                    let v2 = view.clone();
-                    let _ = ctx_block;
-                    v2.setAlphaValue(alpha);
-                }
+                (Some(a), true) => animate_view(&view, &a, move |v| v.setAlphaValue(alpha)),
                 _ => view.setAlphaValue(alpha),
             }
         }
-        view.setHidden(alpha <= 0.0);
+        // SwiftUI's `.opacity(0)` keeps a platform view in the hierarchy and visible to its own
+        // machinery (a WKWebView keeps running requestAnimationFrame): alpha only, never hidden.
+        if view.isHidden() {
+            view.setHidden(false);
+        }
         if let (Some(sm), RKind::Scroll(s)) = (scroll, &node.kind) {
             sm.update(s, self.scheme.get(), anim);
         } else {
+            if view.window().is_none() {
+                self.windowless_updates.borrow_mut().push((key, cx.clone()));
+            }
             spec.update(&view, &cx);
         }
         true
@@ -489,10 +504,10 @@ impl Surface {
     // ------------------------------------------------------------ hit testing
 
     /// Ancestor chain (outermost first) of the topmost hittable content under `p`.
-    fn hit_chain(&self, p: Point) -> Option<(Vec<Rc<Interaction>>, Vec<(u64, Rect)>, Option<u64>)> {
+    fn hit_chain(&self, p: Point) -> Option<HitChain> {
         let tree = self.tree.borrow().clone()?;
         let mut chain: Vec<(&RNode, Point)> = Vec::new();
-        let mut result: Option<(Vec<Rc<Interaction>>, Vec<(u64, Rect)>, Option<u64>)> = None;
+        let mut result: Option<HitChain> = None;
         let rec = self.rec.borrow();
         hit_walk(&tree, tree.frame.origin, p, &mut chain, &mut result, &rec.culled);
         result
@@ -527,11 +542,10 @@ impl Surface {
                     return Some(r);
                 }
             }
-            if let RKind::Text { layout, selectable: true, .. } = &n.kind {
-                if Rect::from_origin_size(abs, n.frame.size).contains(p) {
+            if let RKind::Text { layout, selectable: true, .. } = &n.kind
+                && Rect::from_origin_size(abs, n.frame.size).contains(p) {
                     return Some((n.key, layout.clone(), abs));
                 }
-            }
             None
         }
         let t = self.tree.borrow().clone()?;
@@ -586,15 +600,14 @@ impl Surface {
         }
         if let Some(k) = button_key {
             set_pressed(Some(k));
-        } else if !chain.iter().any(|i| i.is_pointer_target() && i.enabled) {
-            if let Some((key, layout, origin)) = self.selectable_text_at(p) {
+        } else if !chain.iter().any(|i| i.is_pointer_target() && i.enabled)
+            && let Some((key, layout, origin)) = self.selectable_text_at(p) {
                 let idx = layout.index_at(Point::new(p.x - origin.x, p.y - origin.y));
                 *self.selection.borrow_mut() = Some(TextSelection { key, layout, origin, anchor: idx, focus: idx });
                 if let Some(w) = v.window() {
                     w.makeFirstResponder(Some(v));
                 }
             }
-        }
         *self.drag.borrow_mut() = Some(DragState { start: p, chain, button_key, button_rect, dragging: false, window_drag: false });
     }
 
@@ -661,13 +674,11 @@ impl Surface {
             return;
         }
         if let (Some(_), Some(r)) = (d.button_key, d.button_rect) {
-            if r.contains(p) {
-                if let Some(it) = d.chain.iter().rev().find(|i| i.button.is_some()) {
-                    if let Some(a) = &it.button {
+            if r.contains(p)
+                && let Some(it) = d.chain.iter().rev().find(|i| i.button.is_some())
+                    && let Some(a) = &it.button {
                         a();
                     }
-                }
-            }
             return;
         }
         let clicks = e.clickCount().max(1) as usize;
@@ -678,12 +689,11 @@ impl Surface {
                 }
                 continue;
             }
-            if let Some((_, f)) = it.taps.iter().find(|(c, _)| *c == clicks || (*c == 1 && clicks > 1 && !it.taps.iter().any(|(cc, _)| *cc == clicks))) {
-                if *it.taps.iter().map(|(c, _)| c).max().unwrap() == clicks || clicks == 1 {
+            if let Some((_, f)) = it.taps.iter().find(|(c, _)| *c == clicks || (*c == 1 && clicks > 1 && !it.taps.iter().any(|(cc, _)| *cc == clicks)))
+                && (*it.taps.iter().map(|(c, _)| c).max().unwrap() == clicks || clicks == 1) {
                     f();
                     return;
                 }
-            }
             if !it.taps.is_empty() {
                 return;
             }
@@ -757,6 +767,14 @@ impl Surface {
     }
 }
 
+
+/// Hit-test result: interactions from the hit leaf up, (key, absolute frame) of the chain, hit leaf.
+type HitChain = (Vec<Rc<Interaction>>, Vec<(u64, Rect)>, Option<u64>);
+type ScrollTargetEntry = (Weak<ScrollMount>, Rc<dyn ScrollTarget>);
+type IdealSizeCallback = Rc<dyn Fn(Size, Option<Animation>)>;
+type ShortcutEntry = (crate::events::KeyEquivalent, crate::events::Modifiers, Rc<dyn Fn()>);
+type GeometryCall = (Rc<dyn Fn(Size)>, Size);
+
 struct SurfaceSink<'a> {
     s: &'a Surface,
 }
@@ -765,6 +783,7 @@ impl Sink for SurfaceSink<'_> {
     fn begin(&mut self) {
         self.s.order.borrow_mut().clear();
         self.s.seen_natives.borrow_mut().clear();
+        self.s.windowless_updates.borrow_mut().clear();
     }
     fn plane_root(&mut self, index: u32) -> Retained<CALayer> {
         self.s.plane(index)
@@ -781,6 +800,11 @@ impl Sink for SurfaceSink<'_> {
 }
 
 fn animate_view_frame(view: &NSView, frame: NSRect, a: &Animation) {
+    animate_view(view, a, move |v| v.setFrame(frame));
+}
+
+/// Runs `change` on `view` inside an `NSAnimationContext` group with `a`'s duration and curve.
+fn animate_view(view: &NSView, a: &Animation, change: impl Fn(&NSView) + 'static) {
     let v = view.clone_retained();
     let dur = a.duration();
     let curve = a.curve;
@@ -791,7 +815,7 @@ fn animate_view_frame(view: &NSView, frame: NSRect, a: &Animation) {
             ctx.setTimingFunction(Some(&crate::animation::timing_function(c)));
         }
         ctx.setAllowsImplicitAnimation(true);
-        v.setFrame(frame);
+        change(&v);
     });
     NSAnimationContext::runAnimationGroup_completionHandler(&block, None);
 }
@@ -807,11 +831,10 @@ impl CloneRetained for NSView {
 }
 
 fn collect_tooltips(n: &RNode, frames: &HashMap<u64, Rect>, out: &mut Vec<(Rect, Rc<str>)>) {
-    if let Some(it) = &n.interaction {
-        if let (Some(h), Some(r)) = (&it.help, frames.get(&n.key)) {
+    if let Some(it) = &n.interaction
+        && let (Some(h), Some(r)) = (&it.help, frames.get(&n.key)) {
             out.push((*r, h.clone()));
         }
-    }
     for c in &n.children {
         collect_tooltips(c, frames, out);
     }
@@ -853,17 +876,16 @@ fn shape_contains(shape: &crate::shape::Shape, r: Rect, p: Point) -> bool {
 }
 
 /// Reverse paint-order walk; records the chain of the topmost hit.
-fn hit_walk<'a>(n: &'a RNode, origin: Point, p: Point, chain: &mut Vec<(&'a RNode, Point)>, result: &mut Option<(Vec<Rc<Interaction>>, Vec<(u64, Rect)>, Option<u64>)>, culled: &HashSet<u64>) -> bool {
+fn hit_walk<'a>(n: &'a RNode, origin: Point, p: Point, chain: &mut Vec<(&'a RNode, Point)>, result: &mut Option<HitChain>, culled: &HashSet<u64>) -> bool {
     if !n.hit_testing || n.opacity <= 0.0 || culled.contains(&n.key) {
         return false;
     }
     let abs = Point::new(origin.x + n.frame.origin.x, origin.y + n.frame.origin.y);
     let rect = Rect::from_origin_size(abs, n.frame.size);
-    if let Some(clip) = &n.clip {
-        if !shape_contains(clip, rect, p) {
+    if let Some(clip) = &n.clip
+        && !shape_contains(clip, rect, p) {
             return false;
         }
-    }
     chain.push((n, abs));
     for c in n.children.iter().rev() {
         if hit_walk(c, abs, p, chain, result, culled) {
@@ -971,7 +993,7 @@ impl ScrollMount {
 }
 
 thread_local! {
-    static SCROLL_TARGETS: RefCell<Vec<(Weak<ScrollMount>, Rc<dyn ScrollTarget>)>> = const { RefCell::new(Vec::new()) };
+    static SCROLL_TARGETS: RefCell<Vec<ScrollTargetEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 impl ScrollTarget for ScrollMount {
@@ -1063,7 +1085,7 @@ pub(crate) struct HostInner {
     prev_anim: RefCell<HashMap<u64, u64>>,
     life: RefCell<LifecycleState>,
     shortcuts: RefCell<Vec<Shortcut>>,
-    ideal_cb: RefCell<Option<Rc<dyn Fn(Size, Option<Animation>)>>>,
+    ideal_cb: RefCell<Option<IdealSizeCallback>>,
     popovers: RefCell<HashMap<u64, PopoverMount>>,
     last_ideal: Cell<Size>,
     scheme_override: Cell<Option<ColorScheme>>,
@@ -1099,11 +1121,10 @@ impl Host {
         });
         let weak = Rc::downgrade(&inner);
         *inner.surface.on_resize.borrow_mut() = Some(Rc::new(move || {
-            if let Some(h) = weak.upgrade() {
-                if !h.rendering.get() {
+            if let Some(h) = weak.upgrade()
+                && !h.rendering.get() {
                     h.render(None);
                 }
-            }
         }));
         // Shortcut dispatch (⌘R, Esc/Return default/cancel actions) for this host's key window.
         let weak = Rc::downgrade(&inner);
@@ -1231,11 +1252,10 @@ impl HostInner {
         if !w.isKeyWindow() {
             return false;
         }
-        let sc: Vec<(crate::events::KeyEquivalent, crate::events::Modifiers, Rc<dyn Fn()>)> =
+        let sc: Vec<ShortcutEntry> =
             self.shortcuts.borrow().iter().map(|s| (s.key, s.modifiers, s.action.clone())).collect();
         for (k, m, a) in sc {
-            let mods = crate::events::Modifiers(ev.modifiers.0 & !crate::events::Modifiers::SHIFT.0 | (m.0 & crate::events::Modifiers::SHIFT.0));
-            if k.matches(ev) && mods == m {
+            if k.matches(ev, m) {
                 a();
                 return true;
             }
@@ -1258,7 +1278,7 @@ fn lifecycle_callbacks(life: &mut LifecycleState, entries: Vec<(u64, Lifecycle)>
     let mut counter: HashMap<u64, usize> = HashMap::new();
     let mut appear = Vec::new();
     let mut calls: Vec<Rc<dyn Fn()>> = Vec::new();
-    let mut geo: Vec<(Rc<dyn Fn(Size)>, Size)> = Vec::new();
+    let mut geo: Vec<GeometryCall> = Vec::new();
     let mut disappear_live: HashMap<(u64, usize), Rc<dyn Fn()>> = HashMap::new();
     for (key, l) in entries {
         let c = counter.entry(key).or_insert(0);
@@ -1275,11 +1295,10 @@ fn lifecycle_callbacks(life: &mut LifecycleState, entries: Vec<(u64, Lifecycle)>
                 disappear_live.insert(id, f);
             }
             Lifecycle::Change(h, f) => {
-                if let Some(old) = life.changes.insert(id, h) {
-                    if old != h {
+                if let Some(old) = life.changes.insert(id, h)
+                    && old != h {
                         calls.push(f);
                     }
-                }
             }
             Lifecycle::Task(h, f) => {
                 if life.tasks.insert(id, h) != Some(h) {
@@ -1366,7 +1385,7 @@ pub(crate) fn snapshot_tree(view: View, proposal: Option<Size>, scale: f64, sche
     if MainThreadMarker::new().is_none() {
         return Err("snapshot_tree must run on the main thread".into());
     }
-    let mut env = Env::new(scheme);
+    let mut env = Env::new_snapshot(scheme);
     env.display_scale = scale;
     let env = Rc::new(env);
     let mut scopes = ScopeStore::default();

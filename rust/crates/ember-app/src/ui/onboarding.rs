@@ -172,7 +172,7 @@ fn language_card(cx: &Cx, lang: AppLanguage) -> View {
         Circle::new().stroke_border(EmberColor::BORDER_STRONG, 1.5).frame(FrameSpec::fixed(24.0, 24.0))
     };
     Button::new(
-        move || with_animation(Animation::ease_in_out(0.25), || locale.update(|l| l.set_language(lang))),
+        move || with_animation(Animation::ease_in_out(0.3), || locale.update(|l| l.set_language(lang))),
         HStack::new(views![
             Text::new(OnboardingLogic::flag(lang)).font(Font::system(22.0, FontWeight::Regular)).width(30.0),
             VStack::new(views![

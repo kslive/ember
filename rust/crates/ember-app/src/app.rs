@@ -1,33 +1,26 @@
 //! `EmberApp` (App/Sources/EmberApp.swift): NSApplication + delegate wired to the model
 //! lifecycle, the main window (`Window("Ember", id: "main")`), the menu-bar extra, the default
-//! main menu and the LIVE overlay controller. `EMBER_SMOKE_SNAPSHOT=<dir>` renders the main
-//! window and overlay states offscreen to PNGs and quits without showing or activating anything.
+//! main menu and the LIVE overlay controller. Dev-flavor test hooks live in `dev.rs`.
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::SystemTime;
 
 use ember_app::lifecycle::{self, AppContext};
-use ember_app::model::{AppModel, State, UpdaterModel};
-use ember_app::services::{PlatformApi, Services};
-use ember_app::ui::menubar::{self, MenuBar};
-use ember_app::ui::overlay::{OverlayController, fixtures};
+use ember_app::ui::menubar::MenuBar;
+use ember_app::ui::overlay::OverlayController;
 use ember_app::ui::root::{RootCtx, root_view};
-use ember_core::{LocaleManager, SettingsStore, ThemeManager};
 use ember_design::prelude::EmberFonts;
-use ember_platform::calendar::Access;
-use ember_platform::notify::AuthStatus;
-use ember_store::TemplateStore;
 use ember_ui::appkit::app::{self as nsapp, ActivationPolicy, AppCallbacks, TerminateReply};
 use ember_ui::appkit::{MainWindow, WindowConfig};
 use ember_ui::prelude::*;
 use objc2::MainThreadMarker;
 use objc2_foundation::NSSize;
 
+#[cfg(not(feature = "prod"))]
+use crate::dev;
+
 /// Default content size of a fresh window: the 920×600 minimum (SwiftUI's ideal = min).
-const MAIN_CONTENT: (f64, f64) = (920.0, 600.0);
+pub const MAIN_CONTENT: (f64, f64) = (920.0, 600.0);
 
 struct App {
     ctx: Rc<AppContext>,
@@ -35,6 +28,7 @@ struct App {
     _root: Host,
     _menu_bar: MenuBar,
     _overlay: OverlayController,
+    _autoquit: Option<Timer>,
 }
 
 thread_local! {
@@ -43,6 +37,12 @@ thread_local! {
 
 fn app() -> Option<Rc<App>> {
     APP.with(|a| a.borrow().clone())
+}
+
+/// Lifecycle step log (dev `EMBER_AUTOQUIT_AFTER` runs only).
+fn trace(_step: &str) {
+    #[cfg(not(feature = "prod"))]
+    dev::trace(_step);
 }
 
 /// `openWindow(id: "main")` + `NSApp.activate(ignoringOtherApps: true)`.
@@ -56,33 +56,38 @@ pub fn run() -> ! {
     let mtm = MainThreadMarker::new().expect("main thread");
     // `EmberApp.init`: `EmberFonts.register()` (setenv happens in `lifecycle::launch`).
     let _ = EmberFonts::register();
-    if let Some(dir) = std::env::var_os("EMBER_SMOKE_SNAPSHOT") {
-        // Smoke runs never touch the user's defaults domain: isolated suite unless one is given.
-        if std::env::var_os("EMBER_DEFAULTS_SUITE").is_none() {
-            // SAFETY: single-threaded, before any prefs access or service thread.
-            unsafe { std::env::set_var("EMBER_DEFAULTS_SUITE", "com.kslff.ember.rs.App-tests") };
-        }
-        let code = match smoke(mtm, Path::new(&dir)) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("smoke: {e}");
-                1
-            }
-        };
-        std::process::exit(code);
-    }
+    #[cfg(not(feature = "prod"))]
+    dev::smoke_if_requested(mtm);
+    #[cfg(not(feature = "prod"))]
+    let ctx = Rc::new(dev::launch(mtm));
+    #[cfg(feature = "prod")]
     let ctx = Rc::new(lifecycle::launch(mtm));
+    trace("launch: state objects created");
     let callbacks = AppCallbacks {
         should_terminate: Some(Box::new(|| match app() {
-            Some(a) => match a.ctx.should_terminate(nsapp::reply_to_terminate) {
-                lifecycle::TerminateReply::Now => TerminateReply::Now,
-                lifecycle::TerminateReply::Later => TerminateReply::Later,
-            },
+            Some(a) => {
+                let reply = a.ctx.should_terminate(|ok| {
+                    trace("applicationShouldTerminate: quit drain finished, replying");
+                    nsapp::reply_to_terminate(ok)
+                });
+                match reply {
+                    lifecycle::TerminateReply::Now => {
+                        trace("applicationShouldTerminate: terminateNow");
+                        TerminateReply::Now
+                    }
+                    lifecycle::TerminateReply::Later => {
+                        trace("applicationShouldTerminate: terminateLater (draining)");
+                        TerminateReply::Later
+                    }
+                }
+            }
             None => TerminateReply::Now,
         })),
         will_terminate: Some(Box::new(|| {
             if let Some(a) = app() {
+                trace("applicationWillTerminate: purge recordings + apply pending update");
                 a.ctx.will_terminate();
+                trace("applicationWillTerminate: done");
             }
         })),
         // Dock click with the window closed reopens the `Window` scene.
@@ -104,9 +109,8 @@ pub fn run() -> ! {
 
 fn did_finish_launching(ctx: Rc<AppContext>) {
     nsapp::set_activation_policy(ActivationPolicy::Regular);
-    nsapp::set_main_menu(nsapp::default_main_menu(
-        ember_platform::flavor::identity().app_name,
-    ));
+    // Window ▸ "Ember" = the main window's title (both flavors), reopens it like `openWindow`.
+    nsapp::set_main_menu(nsapp::default_main_menu(ember_platform::flavor::identity().app_name, "Ember", activate_app));
     ctx.did_finish_launching();
 
     let overlay = OverlayController::new(&ctx.model);
@@ -142,6 +146,15 @@ fn did_finish_launching(ctx: Rc<AppContext>) {
     root.render_now();
 
     let menu_bar = MenuBar::new(&ctx, Rc::new(activate_app));
+    #[cfg(not(feature = "prod"))]
+    let autoquit = dev::autoquit_after().map(|secs| {
+        Timer::once(secs, || {
+            trace("autoquit: NSApp.terminate(nil)");
+            nsapp::terminate();
+        })
+    });
+    #[cfg(feature = "prod")]
+    let autoquit = None;
     APP.with(|a| {
         *a.borrow_mut() = Some(Rc::new(App {
             ctx,
@@ -149,138 +162,11 @@ fn did_finish_launching(ctx: Rc<AppContext>) {
             _root: root,
             _menu_bar: menu_bar,
             _overlay: overlay,
+            _autoquit: autoquit,
         }))
     });
-    window.show(true);
-}
-
-// ---------------------------------------------------------------- smoke mode
-
-/// The real OS integrations minus everything that could prompt or register (notifications,
-/// calendar, login item, keychain) — smoke runs must stay invisible.
-struct SmokePlatform;
-
-impl PlatformApi for SmokePlatform {
-    fn notification_status(&self, done: Box<dyn FnOnce(AuthStatus) + Send>) {
-        done(AuthStatus::Denied);
-    }
-    fn request_notification_authorization(&self, done: Box<dyn FnOnce(bool) + Send>) {
-        done(false);
-    }
-    fn post_notification(&self, _title: &str, _body: &str) {}
-    fn install_notification_presentation(&self) {}
-    fn calendar_access(&self) -> Access {
-        Access::Denied
-    }
-    fn request_calendar_access(&self) {}
-    fn calendar_event_title(&self, _at: SystemTime) -> Option<String> {
-        None
-    }
-    fn set_launch_at_login(&self, _on: bool) -> bool {
-        false
-    }
-    fn deepseek_key(&self) -> Option<String> {
-        None
-    }
-}
-
-fn smoke_context(mtm: MainThreadMarker) -> AppContext {
-    let mut services = Services::system();
-    services.platform = Arc::new(SmokePlatform);
-    AppContext {
-        locale: State::new(LocaleManager::new(None)),
-        theme: State::new(ThemeManager::new()),
-        settings: State::new(SettingsStore::new()),
-        updater: UpdaterModel::system(),
-        templates: TemplateStore::new(mtm),
-        model: AppModel::new(services),
-        onboarded: State::new(
-            ember_core::prefs::standard()
-                .bool(ember_core::settings::keys::ONBOARDED)
-                .unwrap_or(false),
-        ),
-    }
-}
-
-fn write_png(
-    dir: &Path,
-    name: &str,
-    view: View,
-    proposal: Option<Size>,
-    scheme: ColorScheme,
-) -> Result<PathBuf, String> {
-    let opts = SnapshotOptions {
-        proposal,
-        scale: 2.0,
-        color_scheme: scheme,
-        time: None,
-    };
-    let img = snapshot(view, &opts)?;
-    let path = dir.join(format!("{name}.png"));
-    img.write_png(&path)?;
-    Ok(path)
-}
-
-/// Menu titles (`build_menu` → `NSMenu`, never shown) for the manifest.
-fn menu_titles(items: &[MenuItem]) -> Vec<String> {
-    let menu = build_menu(items);
-    menu.itemArray()
-        .iter()
-        .map(|i| {
-            if i.isSeparatorItem() {
-                "---".to_string()
-            } else {
-                i.title().to_string()
-            }
-        })
-        .collect()
-}
-
-fn smoke(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let ctx = Rc::new(smoke_context(mtm));
-    let rc = RootCtx::new(&ctx);
-    let mut written = Vec::new();
-    let main = Some(Size::new(MAIN_CONTENT.0, MAIN_CONTENT.1));
-    let onboarded = ctx.onboarded.get();
-    for (scheme, tag) in [(ColorScheme::Dark, "dark"), (ColorScheme::Light, "light")] {
-        for (flag, screen) in [(true, "shell"), (false, "onboarding")] {
-            ctx.onboarded.set(flag);
-            written.push(write_png(
-                dir,
-                &format!("main_{screen}_{tag}"),
-                root_view(&rc),
-                main,
-                scheme,
-            )?);
-        }
-        for (state, _, _) in fixtures::states() {
-            written.push(write_png(
-                dir,
-                &format!("overlay_{state}_{tag}"),
-                fixtures::state_view(state),
-                None,
-                scheme,
-            )?);
-        }
-    }
-    ctx.onboarded.set(onboarded);
-
-    let noop: Rc<dyn Fn()> = Rc::new(|| {});
-    let mut menus = String::new();
-    for flag in [false, true] {
-        ctx.onboarded.set(flag);
-        let titles = menu_titles(&menubar::menu_items(&ctx, &noop));
-        menus.push_str(&format!(
-            "onboarded={flag} state={:?}: {}\n",
-            ctx.model.menu_bar_state(flag),
-            titles.join(" | ")
-        ));
-    }
-    ctx.onboarded.set(onboarded);
-    std::fs::write(dir.join("menubar.txt"), menus).map_err(|e| e.to_string())?;
-    for p in &written {
-        println!("{}", p.display());
-    }
-    Ok(())
+    // The scene's window appears at launch; activation is LaunchServices' business (`open -g`
+    // keeps the app in the background), the app never activates itself here.
+    window.show(false);
+    trace("applicationDidFinishLaunching: main window, menu bar, overlay ready");
 }

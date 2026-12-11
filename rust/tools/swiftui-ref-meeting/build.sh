@@ -2,7 +2,7 @@
 # SwiftUI references for the meeting screen (T18): compiles the ORIGINAL
 # native/Modules/Features/Meetings/Sources/{MeetingDetailsView,SummaryEditorModel,SummaryWebEditor,SummarySkeleton}.swift
 # unchanged, against native Core + DesignSystem (module EmberDS, re-exported as `DesignSystem`) and a
-# `SummaryService` stub, and renders fixture states through a real NSHostingView (ScrollView needs it).
+# `SummaryService` stub (the shim module also holds a frozen SageGlowButton copy, see Shims/DesignSystem), and renders fixture states through a real NSHostingView (ScrollView needs it).
 # Run with run.sh (sets CFFIXED_USER_HOME so TemplateStore seeds a scratch home, never the user's Ember data).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

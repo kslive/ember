@@ -270,7 +270,7 @@ fn deepseek_section(cx: &Ctx) -> Vec<View> {
         ])
     } else {
         let checking = vs.deepseek_checking.get();
-        let draft_empty = vs.deepseek_draft.with(|d| d.trim_matches([' ', '\t']).is_empty());
+        let draft_empty = vs.deepseek_draft.with(|d| trim_whitespaces(d).is_empty());
         let save = {
             let cx = cx.clone();
             move || save_deepseek_key(&cx)
@@ -314,7 +314,7 @@ fn deepseek_section(cx: &Ctx) -> Vec<View> {
 
 /// Validates the key by fetching ITS model list; only a working key is stored.
 fn save_deepseek_key(cx: &Ctx) {
-    let key = cx.vs.deepseek_draft.with(|d| d.trim_matches([' ', '\t']).to_string());
+    let key = cx.vs.deepseek_draft.with(|d| trim_whitespaces(d));
     if key.is_empty() || cx.vs.deepseek_checking.get() {
         return;
     }

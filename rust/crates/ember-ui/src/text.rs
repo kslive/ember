@@ -12,11 +12,12 @@ use std::rc::Rc;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::AnyThread;
-use objc2_core_foundation::{CFAttributedString, CFRange, CFRetained, CFString, CGAffineTransform, CGPoint};
-use objc2_core_graphics::{CGContext, CGLineCap};
+use objc2_core_foundation::{CFAttributedString, CFRange, CFRetained, CFString, CGAffineTransform, CGPoint, CGRect};
+use objc2_core_graphics::{CGContext, CGGlyph, CGLineCap};
 use objc2_core_text::{
     kCTBaselineOffsetAttributeName, kCTFontAttributeName, kCTForegroundColorAttributeName, kCTKernAttributeName,
-    kCTTrackingAttributeName, CTLine, CTLineTruncationType, CTTypesetter,
+    kCTTrackingAttributeName, CTFont, CTFontOrientation, CTFontSymbolicTraits, CTLine, CTLineTruncationType, CTRun,
+    CTTypesetter,
 };
 use objc2_foundation::{NSMutableAttributedString, NSNumber, NSRange, NSString};
 
@@ -290,6 +291,22 @@ fn cf_key(k: &CFString) -> &NSString {
     unsafe { &*(k as *const CFString as *const NSString) }
 }
 
+/// Font a span is drawn with: its own font (else the environment's), `.bold()`/`.italic()`, and
+/// markdown `code` → `.monospaced()`.
+fn span_font(sp: &TextSpan, st: &TextStyle) -> Font {
+    let mut font = sp.font.clone().unwrap_or_else(|| st.font.clone());
+    if sp.bold || st.bold {
+        font = font.bold();
+    }
+    if sp.italic || st.italic {
+        font = font.italic();
+    }
+    if sp.code {
+        font = metrics::code_font(&font);
+    }
+    font
+}
+
 fn resolve(spans: &[TextSpan], st: &TextStyle) -> Resolved {
     let mut string = String::new();
     let mut runs = Vec::new();
@@ -308,18 +325,9 @@ fn resolve(spans: &[TextSpan], st: &TextStyle) -> Resolved {
             continue;
         }
         let range = NSRange::new(loc, len);
-        let mut font = sp.font.clone().unwrap_or_else(|| st.font.clone());
-        if sp.bold || st.bold {
-            font = font.bold();
-        }
-        if sp.italic || st.italic {
-            font = font.italic();
-            if font.needs_synthetic_italic() {
-                synthetic_italic = true;
-            }
-        }
-        if sp.code {
-            font = metrics::code_font(&font);
+        let font = span_font(sp, st);
+        if font.needs_synthetic_italic() {
+            synthetic_italic = true;
         }
         let color = if sp.link.is_some() { st.link_color } else { sp.color.unwrap_or(st.color) };
         let ct = font.ct_font();
@@ -413,8 +421,39 @@ fn is_space(c: u16) -> bool {
     c == 0x20 || c == 0x09 || c == 0xA0
 }
 
-/// TextKit's standard line-break strategy includes `.pushOut`: a paragraph's last line never
-/// holds a single orphaned word when the previous line can hand down its last word.
+/// Number of words in `s` (UTF-16) by UAX #29-style boundaries: letters/digits (plus combining
+/// marks) form words, `.` `'` `’` join letters and `,` `;` join digits; anything else separates.
+fn word_count(s: &[u16]) -> usize {
+    let chars: Vec<char> = char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}')).collect();
+    let is_mark = |c: char| matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F);
+    let is_word = |c: char| c.is_alphanumeric() || is_mark(c);
+    let mut count = 0;
+    let mut in_word = false;
+    for (i, &c) in chars.iter().enumerate() {
+        let joins = in_word
+            && chars.get(i + 1).is_some_and(|&n| {
+                (matches!(c, '.' | '\'' | '\u{2019}') && n.is_alphabetic() && chars[i - 1].is_alphabetic())
+                    || (matches!(c, ',' | ';' | '.') && n.is_numeric() && chars[i - 1].is_numeric())
+            });
+        if is_word(c) || joins {
+            if !in_word {
+                count += 1;
+            }
+            in_word = true;
+        } else {
+            in_word = false;
+        }
+    }
+    count
+}
+
+/// TextKit's standard line-break strategy includes `.pushOut`: the last line of a two-line
+/// paragraph that holds a single short word takes the previous line's last word with it.
+/// Measured with TextKit (`NSLayoutManager`, which matches SwiftUI's breaks) on 12 000 random
+/// Latin/Cyrillic paragraphs, exact on all of them: the orphan line is one word of at most 10
+/// UTF-16 units (punctuation included), the paragraph has exactly two lines, the moved word fits,
+/// and the new last line is narrower than 5/3 of the new first line's width including its
+/// trailing space. Longer paragraphs keep their orphan.
 fn push_out_orphans(ts: &CTTypesetter, u: &[u16], ranges: &mut [(isize, isize)], width: f64) {
     for i in 1..ranges.len() {
         let (ps, pc) = ranges[i - 1];
@@ -425,10 +464,9 @@ fn push_out_orphans(ts: &CTTypesetter, u: &[u16], ranges: &mut [(isize, isize)],
         let prev_in_para = !prev.last().map(|c| is_newline(*c)).unwrap_or(true);
         let content: Vec<u16> = line.iter().copied().filter(|c| !is_newline(*c)).collect();
         let tl = content.iter().rposition(|c| !is_space(*c)).map(|p| p + 1).unwrap_or(0);
-        let single_word = tl > 0 && !content[..tl].iter().any(|c| is_space(*c));
-        // Only two-line paragraphs are rebalanced (measured: longer paragraphs keep their orphan).
+        let orphan = tl > 0 && tl <= 10 && !content[..tl].iter().any(|c| is_space(*c)) && word_count(&content[..tl]) == 1;
         let para_start = i < 2 || ranges[i - 2].0 + ranges[i - 2].1 > 0 && u[(ranges[i - 2].0 + ranges[i - 2].1) as usize - 1] == 0x0A;
-        if !(ends_para && prev_in_para && single_word && para_start) {
+        if !(ends_para && prev_in_para && orphan && para_start) {
             continue;
         }
         let ptrim = prev.iter().rposition(|c| !is_space(*c)).map(|p| p + 1).unwrap_or(0);
@@ -437,17 +475,12 @@ fn push_out_orphans(ts: &CTTypesetter, u: &[u16], ranges: &mut [(isize, isize)],
         if !prev[..k].iter().any(|c| !is_space(*c)) {
             continue;
         }
-        // Only short orphans are pushed out (measured: last line < 25 % of the wrap width).
-        // SAFETY: valid range.
-        let orphan = unsafe { ts.line(CFRange { location: ls, length: lc }) };
-        if line_bounds(&orphan).0 >= 0.25 * width {
-            continue;
-        }
         let new_ls = ps + k as isize;
         let new_lc = (ls + lc) - new_ls;
-        // SAFETY: valid range.
-        let nl = unsafe { ts.line(CFRange { location: new_ls, length: new_lc }) };
-        if line_bounds(&nl).0 <= width + 0.001 {
+        // SAFETY: valid ranges inside the typesetter's string.
+        let (first, last) = unsafe { (ts.line(CFRange { location: ps, length: k as isize }), ts.line(CFRange { location: new_ls, length: new_lc })) };
+        let last_w = line_bounds(&last).0;
+        if last_w <= width + 0.001 && 3.0 * last_w < 5.0 * full_width(&first, u) {
             ranges[i - 1] = (ps, k as isize);
             ranges[i] = (new_ls, new_lc);
         }
@@ -459,12 +492,12 @@ const UNBOUNDED: f64 = 1.0e7;
 fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
     let r = resolve(spans, st);
     let cf = as_cf(&r.attr);
-    let total = cf.length() as isize;
+    let total = cf.length();
     // Line metrics of the first run's font (a span's own font wins over the environment).
     let fm = spans
         .iter()
         .find(|s| !s.text.is_empty())
-        .and_then(|s| s.font.clone())
+        .map(|s| span_font(s, st))
         .unwrap_or_else(|| r.base_font.clone())
         .metrics();
     let base_lh = metrics::line_height(fm.ascent, fm.descent, fm.leading);
@@ -489,12 +522,11 @@ fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
     };
     // Lines that fit vertically (height proposal) and the line limit.
     let mut max_lines = st.line_limit.unwrap_or(usize::MAX).max(1);
-    if let Some(hp) = p.height {
-        if hp.is_finite() {
+    if let Some(hp) = p.height
+        && hp.is_finite() {
             let fit = metrics::lines_fitting_height(hp, base_lh, st.line_spacing);
             max_lines = max_lines.min(fit.max(1));
         }
-    }
     let single_line_mode = st.line_limit == Some(1);
     let utf16: Vec<u16> = r.string.encode_utf16().collect();
     // Break into lines.
@@ -536,13 +568,10 @@ fn compute(spans: &[TextSpan], st: &TextStyle, p: Proposal) -> TextLayout {
             }
         }
     }
-    // Metrics: max ascent/descent/leading over the spans' declared fonts.
+    // Metrics: max ascent/descent/leading over the spans' resolved fonts (incl. markdown code →
+    // Menlo: probe, an all-code Geist 13.5 Text is 16 pt tall = Menlo's 13 + 3).
     let decl = spans.iter().filter(|sp| !sp.text.is_empty()).fold((0.0f64, 0.0f64, 0.0f64), |acc, sp| {
-        let mut f = sp.font.clone().unwrap_or_else(|| st.font.clone());
-        if sp.bold || st.bold {
-            f = f.bold();
-        }
-        let m = f.metrics();
+        let m = span_font(sp, st).metrics();
         (acc.0.max(m.ascent), acc.1.max(m.descent), acc.2.max(m.leading))
     });
     let decl = if decl == (0.0, 0.0, 0.0) { (fm.ascent, fm.descent, fm.leading) } else { decl };
@@ -603,18 +632,17 @@ fn truncate(r: &Resolved, line: &CTLine, width: f64, mode: TruncationMode, attr_
     tok.replaceCharactersInRange_withString(NSRange::new(0, 1), &NSString::from_str("…"));
     // SAFETY: valid attributed string.
     let token = unsafe { CTLine::with_attributed_string(as_cf(&tok)) };
-    if mode == TruncationMode::Middle {
-        if let Some(l) = truncate_middle(r, line, width, &tok) {
+    if mode == TruncationMode::Middle
+        && let Some(l) = truncate_middle(r, line, width, &tok) {
             return l;
         }
-    }
     let t = match mode {
         TruncationMode::Head => CTLineTruncationType::Start,
         TruncationMode::Tail => CTLineTruncationType::End,
         TruncationMode::Middle => CTLineTruncationType::Middle,
     };
     // SAFETY: valid line/token.
-    unsafe { line.truncated_line(width.max(0.0), t, Some(&token)) }.unwrap_or_else(|| {
+    unsafe { line.truncated_line(width.max(0.0), t, Some(&token)) }.unwrap_or({
         // Even the token does not fit: SwiftUI still shows the ellipsis.
         token
     })
@@ -678,6 +706,44 @@ fn decorations(r: &Resolved, lines: &[TextLine]) -> Vec<Decoration> {
     out
 }
 
+/// Per-run vertical shift (user units) emulating SwiftUI's placement of colour bitmap glyphs
+/// (Apple Color Emoji `sbix` images). Both renderers snap the image to the pixel grid when its
+/// bottom edge lies on a half pixel, but break the tie in opposite directions: Core Graphics
+/// rounds up in the context's y-up base space, SwiftUI rounds down on screen (probe over sizes
+/// 10…32: emoji at 11/13/15/18/22/26/30 pt sit 1 px lower in SwiftUI, every other size matches).
+/// Returns `Some(shift)` for runs whose image bottom lies on a half pixel.
+unsafe fn bitmap_run_shifts(ctx: &CGContext, line: &CTLine, origin: Point) -> Vec<Option<f64>> { unsafe {
+    let runs = line.glyph_runs();
+    let n = runs.count();
+    let mut out = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        let run = &*(runs.value_at_index(i) as *const CTRun);
+        let font = run.attributes().value(kCTFontAttributeName as *const CFString as *const std::ffi::c_void) as *const CTFont;
+        if font.is_null() || run.glyph_count() == 0 || !(*font).symbolic_traits().contains(CTFontSymbolicTraits::TraitColorGlyphs) {
+            out.push(None);
+            continue;
+        }
+        let mut glyph: CGGlyph = 0;
+        let mut pos = CGPoint { x: 0.0, y: 0.0 };
+        run.glyphs(CFRange { location: 0, length: 1 }, std::ptr::NonNull::from(&mut glyph));
+        run.positions(CFRange { location: 0, length: 1 }, std::ptr::NonNull::from(&mut pos));
+        let mut rect = CGRect::default();
+        (*font).bounding_rects_for_glyphs(CTFontOrientation::Horizontal, std::ptr::NonNull::from(&glyph), &mut rect, 1);
+        // Image bottom edge in our y-down user space (glyph space is y-up), then in the CTM's
+        // base space (layer/bitmap pixels, y-up when `d < 0`).
+        let user_y = origin.y - pos.y - rect.origin.y;
+        let m = CGContext::ctm(Some(ctx));
+        let base_y = m.b * origin.x + m.d * user_y + m.ty;
+        if m.d > -1e-9 || (base_y - base_y.floor() - 0.5).abs() > 1e-3 {
+            out.push(None);
+            continue;
+        }
+        // Half a pixel down on screen = +y in our y-down user space.
+        out.push(Some(0.5 / -m.d));
+    }
+    out
+}}
+
 impl TextLayout {
     /// Draws into a y-down context whose origin is the text frame's top-left.
     pub fn draw(&self, ctx: &CGContext) {
@@ -687,9 +753,23 @@ impl TextLayout {
             // Glyph space is y-up: flip the text matrix in our y-down context.
             let m = CGAffineTransform { a: 1.0, b: 0.0, c: -skew, d: -1.0, tx: 0.0, ty: 0.0 };
             CGContext::set_text_matrix(Some(ctx), m);
-            CGContext::set_text_position(Some(ctx), tl.origin.x, tl.origin.y);
             // SAFETY: valid line and context.
-            unsafe { tl.line.draw(ctx) };
+            let shifts = unsafe { bitmap_run_shifts(ctx, &tl.line, tl.origin) };
+            if shifts.iter().all(|s| s.is_none()) {
+                CGContext::set_text_position(Some(ctx), tl.origin.x, tl.origin.y);
+                // SAFETY: valid line and context.
+                unsafe { tl.line.draw(ctx) };
+            } else {
+                // SAFETY: run indices come from the line's own run array.
+                unsafe {
+                    let runs = tl.line.glyph_runs();
+                    for (i, s) in shifts.iter().enumerate() {
+                        let run = &*(runs.value_at_index(i as isize) as *const CTRun);
+                        CGContext::set_text_position(Some(ctx), tl.origin.x, tl.origin.y + s.unwrap_or(0.0));
+                        run.draw(ctx, CFRange { location: 0, length: 0 });
+                    }
+                }
+            }
             CGContext::restore_g_state(Some(ctx));
         }
         for d in &self.decorations {
@@ -754,11 +834,10 @@ impl TextLayout {
 pub fn reported_size(l: &TextLayout, p: Proposal, scale: f64) -> Size {
     // No epsilon: SwiftUI rounds 87.00001 up to 87.5 (probe, monospaced widths).
     let mut w = (l.size.width * scale).ceil() / scale;
-    if let Some(pw) = p.width {
-        if pw.is_finite() {
+    if let Some(pw) = p.width
+        && pw.is_finite() {
             w = w.min(pw.max(0.0));
         }
-    }
     Size::new(w, l.size.height)
 }
 

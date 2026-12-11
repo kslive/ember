@@ -56,7 +56,7 @@ impl RgbaImage {
     /// Straight (non-premultiplied) alpha copy.
     pub fn unpremultiplied(&self) -> RgbaImage {
         let mut out = self.clone();
-        for px in out.data.chunks_exact_mut(4) {
+        for px in out.data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             if a > 0 && a < 255 {
                 for c in px.iter_mut().take(3) {
@@ -70,7 +70,7 @@ impl RgbaImage {
     /// Premultiplied copy of a straight-alpha image.
     pub fn premultiplied(&self) -> RgbaImage {
         let mut out = self.clone();
-        for px in out.data.chunks_exact_mut(4) {
+        for px in out.data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             for c in px.iter_mut().take(3) {
                 *c = ((*c as u32 * a + 127) / 255) as u8;
@@ -108,8 +108,8 @@ impl RgbaImage {
         let mut data = Vec::with_capacity((w * h * 4) as usize);
         match info.color_type {
             png::ColorType::Rgba => data.extend_from_slice(&buf[..(w * h * 4) as usize]),
-            png::ColorType::Rgb => buf[..(w * h * 3) as usize].chunks_exact(3).for_each(|p| data.extend_from_slice(&[p[0], p[1], p[2], 255])),
-            png::ColorType::GrayscaleAlpha => buf[..(w * h * 2) as usize].chunks_exact(2).for_each(|p| data.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
+            png::ColorType::Rgb => buf[..(w * h * 3) as usize].as_chunks::<3>().0.iter().for_each(|p| data.extend_from_slice(&[p[0], p[1], p[2], 255])),
+            png::ColorType::GrayscaleAlpha => buf[..(w * h * 2) as usize].as_chunks::<2>().0.iter().for_each(|p| data.extend_from_slice(&[p[0], p[0], p[0], p[1]])),
             png::ColorType::Grayscale => buf[..(w * h) as usize].iter().for_each(|g| data.extend_from_slice(&[*g, *g, *g, 255])),
             png::ColorType::Indexed => return Err("indexed png not expanded".into()),
         }

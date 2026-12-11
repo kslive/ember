@@ -174,7 +174,7 @@ pub trait ViewExt: IntoView + Sized {
         self.into_view().modified(Modifier::Clip(Shape::Rectangle))
     }
     fn corner_radius(self, r: f64) -> View {
-        self.into_view().modified(Modifier::Clip(Shape::RoundedRectangle { radius: r, style: crate::shape::CornerStyle::Circular }))
+        self.into_view().modified(Modifier::Clip(Shape::RoundedRectangle { radius: r, style: crate::shape::CornerStyle::Continuous }))
     }
     /// SwiftUI `.border(_:width:)` = overlay of `Rectangle().strokeBorder(style, lineWidth:)`.
     fn border(self, p: impl Into<Paint>, width: f64) -> View {

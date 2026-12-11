@@ -27,7 +27,9 @@ rust/
   crates/<crate>/         see §3
   resources/              fonts/ (7 Geist TTF), editor/ (index.html, editor.js, fonts), icon/ (AppIcon.icns), mlx/ (metallib + SHA256SUMS)
   scripts/                build-app.sh, build-mlx.sh, dev-import.sh, dev-reset.sh
-  tools/                  swiftui-ref (Swift reference renders), visual-diff (Rust)
+  tools/                  swiftui-ref, swiftui-ref-{shell,meeting,settings,overlay}: SwiftUI reference renders
+                          compiled from the original Swift sources with `swiftc`
+  crates/ember-visual-diff  pixel diff of Rust renders vs those references (HTML report)
   target/<AgentName>/     per-agent build dirs (gitignored)
 ```
 
@@ -113,7 +115,7 @@ pub mod keychain; pub mod hw /* platform_uuid() */; pub mod fswatch; pub mod for
 Exact signatures of the modules without bodies above are up to the owner; document them in `crates/ember-platform/API.md` as soon as they exist.
 
 ### 4.3 `ember-ui` (owner UIEngine)
-A declarative, SwiftUI-shaped Rust API rendered into retained `CALayer`/`NSView` trees on AppKit, with SwiftUI's layout algorithm and Core Animation animations. The owner designs the API and documents it in `crates/ember-ui/API.md` (with a SwiftUI → ember-ui translation table) before downstream work starts. It must cover every SwiftUI construct used in `native/App` + `native/Modules` (the owner inventories them), plus: windows, the overlay `NSPanel`, status item + `NSMenu`, `NSPopover`, context menus, `NSPopUpButton`, text/secure fields with focus, `WKWebView` host with script-message bridge, file open panel, key monitors, cursors, appearance switching, tooltips, and an offscreen snapshot API used by `tools/visual-diff`.
+A declarative, SwiftUI-shaped Rust API rendered into retained `CALayer`/`NSView` trees on AppKit, with SwiftUI's layout algorithm and Core Animation animations. The owner designs the API and documents it in `crates/ember-ui/API.md` (with a SwiftUI → ember-ui translation table) before downstream work starts. It must cover every SwiftUI construct used in `native/App` + `native/Modules` (the owner inventories them), plus: windows, the overlay `NSPanel`, status item + `NSMenu`, `NSPopover`, context menus, `NSPopUpButton`, text/secure fields with focus, `WKWebView` host with script-message bridge, file open panel, key monitors, cursors, appearance switching, tooltips, and an offscreen snapshot API used by `crates/ember-visual-diff`.
 
 ### 4.4 Service crates
 Mirror the public API of the Swift class you port (names, semantics, state fields as getters, events for what Swift `@Published`/callbacks signal). Document it in `crates/<crate>/API.md`. The app agents will code against that file.

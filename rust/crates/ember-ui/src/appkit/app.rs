@@ -227,7 +227,10 @@ pub fn set_main_menu(items: Vec<MenuItem>) {
 /// `.commands`), dumped from a SwiftUI probe on macOS 26: App / Edit / View / Window / Help.
 /// AppKit itself appends the AutoFill, Dictation, Emoji & Symbols, Enter Full Screen and the
 /// window list items. Titles are English like SwiftUI's (Ember ships no localized main menu).
-pub fn default_main_menu(app_name: &str) -> Vec<MenuItem> {
+/// Window ▸ `window_title` is SwiftUI's own item for the `Window` scene: present even while the
+/// window is closed and wired to reopen/front it (`show_main`); the window itself is excluded from
+/// AppKit's automatic window list (`MainWindow` sets `isExcludedFromWindowsMenu`, as SwiftUI does).
+pub fn default_main_menu(app_name: &str, window_title: &str, show_main: impl Fn() + 'static) -> Vec<MenuItem> {
     let cmd = Modifiers::COMMAND;
     let k = |c: char| KeyEquivalent::Char(c);
     vec![
@@ -264,6 +267,8 @@ pub fn default_main_menu(app_name: &str) -> Vec<MenuItem> {
             vec![
                 MenuItem::standard("Minimize", "performMiniaturize:").key(k('m'), cmd),
                 MenuItem::standard("Zoom", "performZoom:"),
+                MenuItem::separator(),
+                MenuItem::action(window_title, show_main),
                 MenuItem::separator(),
                 MenuItem::standard("Bring All to Front", "arrangeInFront:"),
             ],
@@ -303,7 +308,7 @@ mod tests {
 
     #[test]
     fn default_menu_matches_swiftui_shape() {
-        let m = default_main_menu("Ember");
+        let m = default_main_menu("Ember", "Ember", || {});
         let titles: Vec<_> = m.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["Ember", "Edit", "View", "Window", "Help"]);
         let app = m[0].submenu.as_ref().unwrap();
@@ -313,5 +318,11 @@ mod tests {
         assert_eq!(quit.key, Some((KeyEquivalent::Char('q'), Modifiers::COMMAND)));
         let edit = m[1].submenu.as_ref().unwrap();
         assert!(edit.iter().any(|i| i.selector == Some("paste:")));
+        // SwiftUI probe (window open or closed): Minimize, Zoom, —, Ember, —, Bring All to Front.
+        let window: Vec<_> = m[3].submenu.as_ref().unwrap().iter().map(|i| (i.title.as_str(), i.separator, i.action.is_some())).collect();
+        assert_eq!(
+            window,
+            [("Minimize", false, false), ("Zoom", false, false), ("", true, false), ("Ember", false, true), ("", true, false), ("Bring All to Front", false, false)]
+        );
     }
 }

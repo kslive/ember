@@ -175,7 +175,7 @@ pub fn invalidate() {
 }
 
 fn schedule_flush() {
-    let block = RcBlock::new(|| flush());
+    let block = RcBlock::new(flush);
     let rl = NSRunLoop::mainRunLoop();
     // SAFETY: common modes keep re-renders running during scroll/menu tracking.
     let modes = NSArray::from_slice(&[unsafe { NSRunLoopCommonModes }]);
@@ -375,11 +375,10 @@ impl ScrollProxy {
             let b = self.0.borrow();
             (b.pending, b.target.as_ref().and_then(|t| t.upgrade()))
         };
-        if let (Some((id, anchor, anim)), Some(t)) = (pending, target) {
-            if t.scroll_to(id, anchor, anim) {
+        if let (Some((id, anchor, anim)), Some(t)) = (pending, target)
+            && t.scroll_to(id, anchor, anim) {
                 self.0.borrow_mut().pending = None;
             }
-        }
     }
 }
 
