@@ -125,3 +125,23 @@ pub fn dir_size(dir: &std::path::Path) -> u64 {
     walk(dir, &mut total);
     total
 }
+
+/// `~/Library/Application Support/<id.dir_name>` for any identity — NOT created (read-only
+/// access to the other flavor's data, e.g. the dev import).
+pub fn app_support_of(id: &crate::flavor::Identity) -> PathBuf {
+    user_dir(NSSearchPathDirectory::ApplicationSupportDirectory).join(id.dir_name)
+}
+
+/// `~/Library/Caches/<id.dir_name>` for any identity (not created).
+pub fn caches_of(id: &crate::flavor::Identity) -> PathBuf {
+    user_dir(NSSearchPathDirectory::CachesDirectory).join(id.dir_name)
+}
+
+/// MLX models root for any identity (not created): prod `~/Library/Caches/models`, dev
+/// `~/Library/Caches/Ember RS/models`.
+pub fn mlx_models_root_of(id: &crate::flavor::Identity) -> PathBuf {
+    match id.flavor {
+        Flavor::Prod => user_dir(NSSearchPathDirectory::CachesDirectory).join("models"),
+        Flavor::Dev => caches_of(id).join("models"),
+    }
+}

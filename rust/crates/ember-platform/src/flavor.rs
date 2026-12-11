@@ -72,3 +72,14 @@ pub fn flavor() -> Flavor {
 pub fn identity() -> &'static Identity {
     if cfg!(feature = "prod") { &PROD } else { &DEV }
 }
+
+/// The Ember 1.7.1 identity regardless of the build flavor (read-only uses such as the dev
+/// data import, which reads the installed Ember's data).
+pub fn prod_identity() -> &'static Identity {
+    &PROD
+}
+
+/// The "Ember RS" identity regardless of the build flavor.
+pub fn dev_identity() -> &'static Identity {
+    &DEV
+}

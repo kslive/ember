@@ -1,0 +1,16 @@
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -147,6 +147,13 @@
+     return lib;
+   }
+ 
++  // PATCH(app bundle): statically linked into Contents/MacOS/<exe> -> look in
++  // Contents/Resources/mlx.metallib (non-code files may not live in MacOS/).
++  std::tie(lib, error[1]) = load_colocated_library(device, "../Resources/mlx");
++  if (lib) {
++    return lib;
++  }
++
+   // Then try default.metallib in a SwiftPM bundle if we have one
+   std::tie(lib, error[2]) = load_swiftpm_library(device, "default");
+   if (lib) {

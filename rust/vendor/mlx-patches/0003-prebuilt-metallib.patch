@@ -1,0 +1,21 @@
+--- a/mlx/backend/metal/kernels/CMakeLists.txt
++++ b/mlx/backend/metal/kernels/CMakeLists.txt
+@@ -28,6 +28,7 @@
+     set(METAL_FLAGS ${METAL_FLAGS}
+                     "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}")
+   endif()
++  return() # PATCH(no Metal compiler): kernels come from a prebuilt metallib
+   add_custom_command(
+     COMMAND xcrun -sdk macosx metal ${METAL_FLAGS} -c ${SRCFILE}
+             -I${PROJECT_SOURCE_DIR} -o ${TARGET}.air
+@@ -176,9 +177,7 @@
+ 
+ add_custom_command(
+   OUTPUT ${MLX_METAL_PATH}/mlx.metallib
+-  COMMAND xcrun -sdk macosx metallib ${KERNEL_AIR} -o
+-          ${MLX_METAL_PATH}/mlx.metallib
+-  DEPENDS ${KERNEL_AIR}
++  COMMAND ${CMAKE_COMMAND} -E copy ${MLX_PREBUILT_METALLIB} ${MLX_METAL_PATH}/mlx.metallib
+   COMMENT "Building mlx.metallib"
+   VERBATIM)
+ 

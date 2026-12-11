@@ -9,3 +9,12 @@ publish.workspace = true
 [dependencies]
 ember-platform = { workspace = true }
 ember-core = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSString", "NSURL", "NSDictionary", "NSError"] }
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSResponder"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+fancy-regex = "0.14"
+sha2 = "0.10"

@@ -8,5 +8,15 @@ publish.workspace = true
 
 [dependencies]
 ember-platform = { workspace = true }
-ember-core = { workspace = true }
 ember-mlx = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# Tokenizer + chat template stack proven token-identical to swift-transformers 0.1.24 + Jinja 1.3.0
+# (research/ml-stack.md §2.6). Pinned exactly.
+tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
+minijinja = { version = "=3.1.0", features = ["json", "builtins", "loop_controls", "serde"] }
+minijinja-contrib = { version = "=3.1.0", features = ["pycompat"] }
+unicode-segmentation = "1.12"
+regex = "1"
+libc = "0.2"

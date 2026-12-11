@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+build = "build.rs"
+links = "mlx"
 
 [dependencies]
 
+[build-dependencies]
+bindgen = "=0.72.1"

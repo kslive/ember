@@ -8,3 +8,18 @@ publish.workspace = true
 
 [dependencies]
 ember-platform = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+serde = { workspace = true }
+uuid = { workspace = true }
+# Swift `Character` = extended grapheme cluster.
+unicode-segmentation = "1.12"
+# CharacterSet.alphanumerics / decimalDigits (General_Category) and Character.isNumber (Numeric_Type).
+icu_properties = "2"
+# Swift String equality is canonical equivalence; NFC keys reproduce it.
+icu_normalizer = "2"
+# NSRegularExpression patterns (ICU syntax subset used by SummaryGrounding).
+regex = "1"
+
+[dev-dependencies]
+serde_json = { workspace = true }

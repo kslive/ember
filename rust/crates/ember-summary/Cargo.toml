@@ -10,3 +10,11 @@ publish.workspace = true
 ember-platform = { workspace = true }
 ember-core = { workspace = true }
 ember-llm = { workspace = true }
+ember-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+regex = "1"
+unicode-segmentation = "1"
+unicode-normalization = "0.1"
+libc = "0.2"
+

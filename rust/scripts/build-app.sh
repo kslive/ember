@@ -42,6 +42,10 @@ TARGETS=(aarch64-apple-darwin)
 [ "$UNIVERSAL" = 1 ] && TARGETS+=(x86_64-apple-darwin)
 PROFILE_ARGS=(); [ "$PROFILE" = release ] && PROFILE_ARGS=(--release)
 
+# Prebuilt native inputs (idempotent): Ember's sherpa-onnx libs and the static MLX 0.31.1 build.
+crates/ember-asr/scripts/prepare-sherpa-libs.sh
+if [ -x scripts/build-mlx.sh ]; then scripts/build-mlx.sh; fi
+
 BINS=()
 for T in "${TARGETS[@]}"; do
   rustup target add "$T" >/dev/null
