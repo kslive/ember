@@ -1,0 +1,31 @@
+[package]
+name = "ember-app"
+description = "Ember macOS app (Rust port of Ember 1.7.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "ember"
+path = "src/main.rs"
+
+[features]
+# `prod` = the real Ember identity (com.kslff.ember); default = dev flavor "Ember RS".
+prod = ["ember-platform/prod"]
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+ember-store = { workspace = true }
+ember-audio = { workspace = true }
+ember-asr = { workspace = true }
+ember-mlx = { workspace = true }
+ember-llm = { workspace = true }
+ember-summary = { workspace = true }
+ember-updater = { workspace = true }
+ember-ui = { workspace = true }
+ember-design = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }

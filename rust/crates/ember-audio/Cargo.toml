@@ -1,0 +1,11 @@
+[package]
+name = "ember-audio"
+description = "Audio capture (mic AUHAL, system process tap), CAF files, 16 kHz stream, levels, mixer, call detection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }

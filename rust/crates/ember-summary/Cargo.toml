@@ -1,0 +1,12 @@
+[package]
+name = "ember-summary"
+description = "Summaries: facts-verified pipeline, DeepSeek client, live-context LLM engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+ember-llm = { workspace = true }

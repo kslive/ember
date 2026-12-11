@@ -1,0 +1,11 @@
+[package]
+name = "ember-store"
+description = "Persistence: GRDB-compatible ember.sqlite, secrets, templates on disk, dev data import."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }

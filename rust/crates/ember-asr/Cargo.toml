@@ -1,0 +1,11 @@
+[package]
+name = "ember-asr"
+description = "Speech recognition: Whisper over CoreML (WhisperKit 0.14.1 port), GigaAM (sherpa-onnx), TinyASR subprocess, downloads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }

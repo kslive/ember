@@ -111,3 +111,9 @@ native/dist/
 
 # Safety net: Swift model sources are never ignored, whatever matches above.
 !native/**/Sources/Models/
+
+# Rust port (rust/): per-agent build dirs, bundles, MLX build cache. The app lockfile is committed.
+rust/target/
+rust/dist/
+rust/vendor/build/
+!rust/Cargo.lock

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Build the Rust Ember app bundle.
+#
+#   scripts/build-app.sh [--flavor dev|prod] [--universal] [--install] [--debug]
+#
+# dev  (default) → dist/dev/Ember RS.app (com.kslff.ember.rs) — runs side by side with the installed
+#                  Ember 1.7.1 and never touches its data (docs/rust-port/PLAN.md §5).
+#                  --install copies it to ~/Applications/Ember RS.app.
+# prod           → dist/prod/Ember.app (com.kslff.ember) + Ember-<v>.zip + .sha256 laid out exactly like
+#                  the OTA assets of 1.3.0–1.7.1 (PLAN.md §4). Never installed, never published by this script.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."                       # → rust/
+RUST_ROOT="$(pwd)"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+
+FLAVOR=dev; UNIVERSAL=0; INSTALL=0; PROFILE=release
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --flavor) FLAVOR="$2"; shift 2 ;;
+    --universal) UNIVERSAL=1; shift ;;
+    --install) INSTALL=1; shift ;;
+    --debug) PROFILE=debug; shift ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$FLAVOR" in
+  dev)  NAME="Ember RS"; BUNDLE_ID="com.kslff.ember.rs"; FEATURES=() ;;
+  prod) NAME="Ember";    BUNDLE_ID="com.kslff.ember";    FEATURES=(--features prod) ;;
+  *) echo "--flavor must be dev or prod" >&2; exit 2 ;;
+esac
+if [ "$FLAVOR" = prod ] && [ "$INSTALL" = 1 ]; then
+  echo "refusing to install the prod flavor: it would collide with /Applications/Ember.app" >&2; exit 2
+fi
+
+VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+BUILD="$(sed -n 's/^build = \([0-9][0-9]*\).*/\1/p' Cargo.toml | head -1)"
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$RUST_ROOT/target/app-$FLAVOR}"
+
+TARGETS=(aarch64-apple-darwin)
+[ "$UNIVERSAL" = 1 ] && TARGETS+=(x86_64-apple-darwin)
+PROFILE_ARGS=(); [ "$PROFILE" = release ] && PROFILE_ARGS=(--release)
+
+BINS=()
+for T in "${TARGETS[@]}"; do
+  rustup target add "$T" >/dev/null
+  cargo build -p ember-app --bin ember "${PROFILE_ARGS[@]}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
+  BINS+=("$CARGO_TARGET_DIR/$T/$PROFILE/ember")
+done
+
+DIST="$RUST_ROOT/dist/$FLAVOR"
+APP="$DIST/$NAME.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts" "$APP/Contents/Resources/Editor"
+
+if [ "${#BINS[@]}" -gt 1 ]; then
+  lipo -create "${BINS[@]}" -output "$APP/Contents/MacOS/$NAME"
+else
+  cp "${BINS[0]}" "$APP/Contents/MacOS/$NAME"
+fi
+
+# Keys of native/App/Resources/Info.plist plus what Xcode adds; strings identical to Ember 1.7.1.
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>$NAME</string>
+	<key>CFBundleExecutable</key>
+	<string>$NAME</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>$BUNDLE_ID</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$NAME</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$VERSION</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
+	<key>CFBundleVersion</key>
+	<string>$BUILD</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.4</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Ember needs to capture system audio to record what the other participants say.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Ember reads your calendar only at recording start, to name the meeting after the event happening at that time.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Ember reads your calendar only at recording start, to name the meeting after the event happening at that time.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Ember — privacy-first local AI meeting assistant.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Ember needs access to your microphone to record meeting audio.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+cp resources/icon/AppIcon.icns resources/icon/Assets.car "$APP/Contents/Resources/"
+cp resources/mlx/mlx.metallib "$APP/Contents/Resources/"
+cp resources/fonts/*.ttf "$APP/Contents/Resources/Fonts/"
+cp resources/editor/* "$APP/Contents/Resources/Editor/"
+
+# Ad-hoc signature without hardened runtime, exactly like Ember 1.7.1 (OTA contract §8.10).
+xattr -cr "$APP"
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
+echo "✅ $APP  ($VERSION build $BUILD, $FLAVOR, $(lipo -archs "$APP/Contents/MacOS/$NAME"))"
+
+if [ "$FLAVOR" = prod ]; then
+  ZIP="Ember-$VERSION.zip"
+  ( cd "$DIST" && rm -f "$ZIP" "$ZIP.sha256" && ditto -c -k --sequesterRsrc --keepParent "$NAME.app" "$ZIP" )
+  shasum -a 256 "$DIST/$ZIP" | awk '{print $1}' > "$DIST/$ZIP.sha256"
+  echo "📦 $DIST/$ZIP  sha256=$(cat "$DIST/$ZIP.sha256")  (not published)"
+fi
+
+if [ "$INSTALL" = 1 ]; then
+  DEST="$HOME/Applications/$NAME.app"
+  if pgrep -f "$DEST/Contents/MacOS/" >/dev/null 2>&1; then
+    echo "$NAME is running — quit it, then re-run with --install" >&2; exit 1
+  fi
+  mkdir -p "$HOME/Applications"
+  rm -rf "$DEST"
+  ditto "$APP" "$DEST"
+  echo "📲 installed $DEST"
+fi

@@ -1,0 +1,61 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# Marketing version of the Rust build (CFBundleShortVersionString). The release version is decided at
+# release time and must be > 1.7.1 (OTA contract, docs/rust-port/PLAN.md §4).
+version = "1.8.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.metadata.ember]
+# CFBundleVersion — must stay > 18 (Ember 1.7.1) and increase monotonically.
+build = 19
+
+[workspace.dependencies]
+ember-platform = { path = "crates/ember-platform" }
+ember-core = { path = "crates/ember-core" }
+ember-store = { path = "crates/ember-store" }
+ember-audio = { path = "crates/ember-audio" }
+ember-asr = { path = "crates/ember-asr" }
+ember-mlx = { path = "crates/ember-mlx" }
+ember-llm = { path = "crates/ember-llm" }
+ember-summary = { path = "crates/ember-summary" }
+ember-updater = { path = "crates/ember-updater" }
+ember-ui = { path = "crates/ember-ui" }
+ember-design = { path = "crates/ember-design" }
+
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-core-image = "0.3"
+objc2-web-kit = "0.3"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-audio-toolbox = "0.3"
+objc2-avf-audio = "0.3"
+objc2-core-ml = "0.3"
+objc2-event-kit = "0.3"
+objc2-service-management = "0.3"
+objc2-user-notifications = "0.3"
+objc2-security = "0.3"
+objc2-io-kit = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "unwind"

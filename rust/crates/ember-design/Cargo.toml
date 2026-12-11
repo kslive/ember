@@ -1,0 +1,12 @@
+[package]
+name = "ember-design"
+description = "Ember design system: tokens, themes, accents, fonts, icons, components."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-ui = { workspace = true }
+ember-core = { workspace = true }

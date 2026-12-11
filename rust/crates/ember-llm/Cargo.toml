@@ -1,0 +1,12 @@
+[package]
+name = "ember-llm"
+description = "Local LLM: Qwen3 on MLX, KV caches, sampling, generation, tokenizer + chat template, HF downloads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+ember-mlx = { workspace = true }

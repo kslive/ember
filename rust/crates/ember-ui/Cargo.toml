@@ -1,0 +1,10 @@
+[package]
+name = "ember-ui"
+description = "SwiftUI-shaped declarative UI rendered with AppKit + Core Animation + Core Text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }

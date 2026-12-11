@@ -1,0 +1,10 @@
+[package]
+name = "ember-core"
+description = "Pure app logic ported from Ember's Swift `Core` module: models, settings, localization, templates, transcript/summary logic, export."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
