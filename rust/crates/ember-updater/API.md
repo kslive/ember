@@ -20,7 +20,7 @@ then starts the 30-min timer, the 1.5 s cold-launch `check(silent)` and What's N
 | Swift | Rust |
 |---|---|
 | `@Published phase` | `phase() -> UpdaterPhase` + `UpdaterEvent::Phase(..)` |
-| `@Published whatsNew` | `whats_new() -> Option<WhatsNew{version, body}>` + `UpdaterEvent::WhatsNew(..)` |
+| `@Published whatsNew` | `whats_new() -> Option<WhatsNew{version, body, showcase}>` + `UpdaterEvent::WhatsNew(..)`; `showcase` = built-in 2.0 screen (empty body), decided by `UpdateLogic::whats_new_plan(onboarded, last_announced, current)` |
 | `autoUpdate` (get/set, persisted) | `auto_update()`, `set_auto_update(bool)` + `UpdaterEvent::AutoUpdate` |
 | `currentVersion`, `lastCheck` | `current_version()`, `last_check()` |
 | didBecomeActive observer | app calls `did_become_active()` from `NSApplicationDidBecomeActiveNotification` |

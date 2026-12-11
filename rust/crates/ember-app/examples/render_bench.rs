@@ -28,6 +28,13 @@ use support::*;
 
 const RUNS: usize = 12;
 
+unsafe extern "C" {
+    fn pthread_set_qos_class_self_np(qos: u32, relative_priority: i32) -> i32;
+}
+/// `QOS_CLASS_USER_INTERACTIVE`: a foreground app's main thread runs at it (P-cores); this
+/// accessory-less test process would otherwise start on efficiency cores and read 2–3× slower.
+const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+
 #[derive(Default, Clone, Copy)]
 struct Sample {
     wall: Duration,
@@ -79,9 +86,11 @@ fn report(name: &str, samples: &mut [Sample]) {
     let m = samples[samples.len() / 2];
     let worst = samples[samples.len() - 1];
     let p = m.phases;
+    // Median and best of RUNS: the best is the least disturbed by other processes on the machine.
     println!(
-        "{name:<28} median {:>7.2} ms (worst {:>7.2})  action {:>6.2}  callbacks {:>6.2}  renders {}  build {:>5.2}  layout {:>6.2}  reconcile {:>6.2}  commit {:>6.2}  finish {:>5.2}  ax {:>5.2}",
+        "{name:<28} median {:>7.2} ms (min {:>6.2}, worst {:>7.2})  action {:>6.2}  callbacks {:>6.2}  renders {}  build {:>5.2}  layout {:>6.2}  reconcile {:>6.2}  commit {:>6.2}  finish {:>5.2}  ax {:>5.2}",
         ms(m.wall),
+        ms(samples[0].wall),
         ms(worst.wall),
         ms(m.action),
         ms(m.callbacks),
@@ -93,6 +102,19 @@ fn report(name: &str, samples: &mut [Sample]) {
         ms(p.finish),
         ms(p.accessibility),
     );
+    if worst.wall > m.wall * 2 {
+        let w = worst.phases;
+        println!(
+            "{:<28}   worst run: action {:.2}  callbacks {:.2}  renders {}  layout {:.2}  reconcile {:.2}  commit {:.2}",
+            "",
+            ms(worst.action),
+            ms(worst.callbacks),
+            worst.renders,
+            ms(w.layout),
+            ms(w.reconcile),
+            ms(w.commit)
+        );
+    }
 }
 
 /// `NSScrollView`s under `v` in subview order (the sidebar list comes first).
@@ -122,6 +144,8 @@ fn text_fields(v: &objc2_app_kit::NSView) -> Vec<objc2::rc::Retained<objc2_app_k
 }
 
 fn main() {
+    // SAFETY: plain libpthread call on the current thread.
+    unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
     let home = isolate("render_bench");
     let mtm = MainThreadMarker::new().expect("main thread");
     let prefs = ember_core::prefs::standard();
@@ -154,8 +178,21 @@ fn main() {
     let w = TestWindow::new(&host, Size::new(1328.0, 901.0));
     w.pump(0.5);
     record_render_stats(true);
-    // `EMBER_BENCH_LOOP=<secs>`: re-render the Home screen in a loop (profile with `sample`).
+    // `EMBER_BENCH_LOOP=<secs>`: re-render the Home screen in a loop (profile with `sample`);
+    // with `EMBER_BENCH_LOOP_MEETING=<id>` that meeting's details instead, with
+    // `EMBER_BENCH_LOOP_TAB=<tab title key>` that Settings tab.
     if let Some(secs) = std::env::var("EMBER_BENCH_LOOP").ok().and_then(|s| s.parse::<f64>().ok()) {
+        if let Ok(id) = std::env::var("EMBER_BENCH_LOOP_MEETING") {
+            model.selected_meeting_id.set(Some(id));
+            model.route.set(AppRoute::Meetings);
+            w.pump(0.5);
+        }
+        if let Ok(tab) = std::env::var("EMBER_BENCH_LOOP_TAB") {
+            model.route.set(AppRoute::Settings);
+            w.pump(0.5);
+            assert!(w.click_text(&t(&tab)), "tab {tab}");
+            w.pump(0.5);
+        }
         println!("looping idle renders for {secs} s (pid {})", std::process::id());
         let t = Instant::now();
         let mut n = 0;
@@ -167,6 +204,18 @@ fn main() {
         println!("{n} renders, {:.2} ms each", t.elapsed().as_secs_f64() * 1000.0 / n as f64);
         return;
     }
+    // `EMBER_BENCH_FIRST_TAB=<title key>`: Settings, wait 4 s (attach `sample`), then the first
+    // visit of that tab, timed.
+    if let Ok(tab) = std::env::var("EMBER_BENCH_FIRST_TAB") {
+        model.route.set(AppRoute::Settings);
+        w.pump(4.0);
+        let t0 = Instant::now();
+        assert!(w.click_text(&t(&tab)), "tab {tab}");
+        render_now();
+        println!("first visit of {tab}: {:.2} ms; renders {:?}", ms(t0.elapsed()), take_render_stats());
+        w.pump(1.0);
+        return;
+    }
 
     let click = |text: String| {
         let w = &w;
@@ -174,7 +223,8 @@ fn main() {
             assert!(w.click_text(&text), "click target {text:?}");
         }
     };
-    let tabs = ["settings.tab.general", "settings.tab.recording", "settings.tab.transcription", "settings.tab.summary", "settings.tab.updates"];
+    // `SettingsTab::ALL` order (keys of the sidebar tab titles).
+    let tabs = ["settings.tab.general", "settings.tab.recording", "settings2.tab.speech", "settings.tab.summary", "settings2.tab.integrations", "settings.tab.updates"];
     let first = model.meetings().first().map(|m| m.id.clone());
 
     let mut results: Vec<(String, Vec<Sample>)> = Vec::new();
@@ -200,7 +250,7 @@ fn main() {
         let from = t(tabs[(i + tabs.len() - 1) % tabs.len()]);
         let c = click(from);
         let to_settings = to_settings.clone();
-        run(&format!("tab → {}", tab.trim_start_matches("settings.tab.")), &move || {
+        run(&format!("tab → {}", tab.rsplit('.').next().unwrap_or(tab)), &move || {
             to_settings();
             render_now();
             c();

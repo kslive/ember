@@ -59,7 +59,7 @@ impl OverlayFeed {
             phase,
             entries: Rc::new(entries),
             copy_all: LocalizedStrings::current("overlay.copyAll"),
-            unavailable: LocalizedStrings::current("overlay.unavailable"),
+            unavailable: LocalizedStrings::current("overlay2.unavailable"),
         }
     }
 }

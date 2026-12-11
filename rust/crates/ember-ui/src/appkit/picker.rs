@@ -142,9 +142,21 @@ impl<T: Clone + PartialEq + 'static> NativeSpec for PickerSpec<T> {
     fn size_that_fits(&self, _p: Proposal, _env: &Env) -> Size {
         let font = NSFont::systemFontOfSize(NSFont::systemFontSize());
         let widest = self.options.iter().map(|(_, t)| title_width(t, &font)).fold(0.0, f64::max);
-        let b = picker_button();
-        b.addItemWithTitle(ns_string!("Ag"));
-        Size::new(swiftui_popup_width(widest), b.intrinsicContentSize().height)
+        // The popup's height is fixed (system font); measuring builds a throwaway NSPopUpButton.
+        thread_local! {
+            static HEIGHT: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
+        }
+        let h = HEIGHT.with(|c| match c.get() {
+            Some(h) => h,
+            None => {
+                let b = picker_button();
+                b.addItemWithTitle(ns_string!("Ag"));
+                let h = b.intrinsicContentSize().height;
+                c.set(Some(h));
+                h
+            }
+        });
+        Size::new(swiftui_popup_width(widest), h)
     }
 }
 
@@ -288,11 +300,36 @@ impl NativeSpec for MenuSpec {
         self.configure(&b, &self.label_font(Some(cx.font())), Some(cx));
     }
     fn size_that_fits(&self, _p: Proposal, env: &Env) -> Size {
+        // Measuring builds a throwaway NSPopUpButton (~0.1 ms, notification registrations
+        // included) and layout asks on every render: memoized by what the face shows
+        // (title, symbol, font and whether the indicator arrow takes space).
+        type Measured = (String, Option<String>, Font, bool, Size);
+        thread_local! {
+            static SIZES: std::cell::RefCell<Vec<Measured>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let font = self.label_font(env.font.clone());
+        let hit = SIZES.with(|c| {
+            c.borrow()
+                .iter()
+                .find(|(t, s, f, i, _)| *t == self.label.title && *s == self.label.symbol && *f == font && *i == self.indicator)
+                .map(|e| e.4)
+        });
+        if let Some(s) = hit {
+            return s;
+        }
         let b = popup(true);
         b.setMenu(Some(&NSMenu::new(mtm())));
-        self.configure(&b, &self.label_font(env.font.clone()), None);
+        self.configure(&b, &font, None);
         let s = b.intrinsicContentSize();
-        Size::new(s.width, s.height)
+        let size = Size::new(s.width, s.height);
+        SIZES.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= 64 {
+                c.clear();
+            }
+            c.push((self.label.title.clone(), self.label.symbol.clone(), font, self.indicator, size));
+        });
+        size
     }
 }
 

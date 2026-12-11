@@ -161,6 +161,7 @@ pub fn init() {
     if qa_run {
         suppress_external_opens();
         conceal_windows();
+        ember_app::qa_park::install();
     }
     log("qa: script start");
 }
@@ -773,16 +774,18 @@ fn fill(t: &Targets, spec: &str) -> StepResult {
 }
 
 thread_local! {
-    /// Main-window frame and app-hidden state saved by `offscreen:on`.
-    static OFFSCREEN: std::cell::Cell<Option<(NSRect, bool)>> = const { std::cell::Cell::new(None) };
+    /// App-hidden state saved by `offscreen:on` (the window's own state lives in `qa_park`).
+    static OFFSCREEN: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// `offscreen:on|off` — NSPopover only presents from a visible window. `on` parks the main window
-/// at (-30000, -30000) (off every screen), unhides the app without activating it and orders the
-/// window in at the back — never key, never active; `off` orders it out, restores the frame and
-/// re-hides the app. Steps that open popovers run between the two. AppKit constrains a popover
-/// onto a real screen whatever its anchor, so while offscreen popover windows are concealed
-/// ([`conceal_windows`]).
+/// ([`ember_app::qa_park`]: off every display, alpha 0, click-through, never key or main, and
+/// never constrained back onto a screen) BEFORE any ordering, unhides the app without activating
+/// it and orders the window in at the back; if the window server still shows it on a display the
+/// step unparks it at once and fails (guard). `off` orders it out, restores its frame, alpha and
+/// mouse handling and re-hides the app. Steps that open popovers run between the two. AppKit
+/// constrains a popover onto a real screen whatever its anchor, so while offscreen popover
+/// windows are concealed ([`conceal_windows`]).
 fn offscreen(t: &Targets, arg: &str) -> StepResult {
     let w = t.window.ns_window();
     match arg {
@@ -791,22 +794,39 @@ fn offscreen(t: &Targets, arg: &str) -> StepResult {
                 return Err("already offscreen".into());
             }
             let hidden = app().isHidden();
-            OFFSCREEN.set(Some((w.frame(), hidden)));
-            w.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
+            ember_app::qa_park::park(&w)?;
+            OFFSCREEN.set(Some(hidden));
             if hidden {
                 app().unhideWithoutActivation();
             }
             w.orderBack(None);
-            Ok(format!("main window ordered back at (-30000, -30000), visible {}, app was hidden {hidden}", w.isVisible()))
+            let num = w.windowNumber();
+            if let Some(ws) = ember_app::qa_park::ws_window(num).filter(|ws| ws.on_a_display()) {
+                let _ = ember_app::qa_park::unpark(&w);
+                OFFSCREEN.set(None);
+                if hidden {
+                    app().hide(None);
+                }
+                let what = format!("offscreen:on: the main window reached a display ({ws:?}); unparked at once");
+                guard_fail(&what);
+                return Err(what);
+            }
+            let f = w.frame();
+            Ok(format!(
+                "main window parked at ({:.0}, {:.0}), alpha 0, click-through, visible {}, app was hidden {hidden}; {}",
+                f.origin.x,
+                f.origin.y,
+                w.isVisible(),
+                ws_state(num)
+            ))
         }
         "off" => {
-            let (frame, hidden) = OFFSCREEN.take().ok_or("not offscreen")?;
-            w.orderOut(None);
-            w.setFrame_display(frame, false);
+            let hidden = OFFSCREEN.take().ok_or("not offscreen")?;
+            ember_app::qa_park::unpark(&w)?;
             if hidden {
                 app().hide(None);
             }
-            Ok(format!("main window ordered out, frame restored, app hidden {}", app().isHidden()))
+            Ok(format!("main window ordered out, frame/alpha/mouse restored, app hidden {}", app().isHidden()))
         }
         _ => Err("expected offscreen:on|off".into()),
     }
@@ -1453,9 +1473,10 @@ fn walk_layers(l: &AnyObject, skips: &[&str], depth: usize, out: &mut Vec<String
         }
     }
     let keys: Option<Retained<NSArray<NSString>>> = unsafe { msg_send![l, animationKeys] };
-    // Swift-parity repeat-forever pulses are intended: the sidebar logo `haloPulse` (1.8 s) and the
-    // summary sparkle `softPulse` (1.5 s). Any other running animation (stray implicit frame
-    // animations, unexpected loops) is reported.
+    // Swift-parity repeat-forever loops are intended: the sidebar logo `haloPulse` (1.8 s), the
+    // summary sparkle `softPulse` (1.5 s) and the «Открыть в Sage» `SageGlowButton` conic glow
+    // (3 s). Any other running animation (stray implicit frame animations, unexpected loops) is
+    // reported.
     let keys: Vec<Retained<NSString>> = keys
         .map(|ks| ks.to_vec())
         .unwrap_or_default()
@@ -1465,7 +1486,7 @@ fn walk_layers(l: &AnyObject, skips: &[&str], depth: usize, out: &mut Vec<String
             a.is_some_and(|a| {
                 let repeat: f32 = unsafe { msg_send![&*a, repeatCount] };
                 let dur: f64 = unsafe { msg_send![&*a, duration] };
-                let pulse = !repeat.is_finite() && [1.8, 1.5].iter().any(|p| (dur - p).abs() < 0.01);
+                let pulse = !repeat.is_finite() && [1.8, 1.5, 3.0].iter().any(|p| (dur - p).abs() < 0.01);
                 !pulse
             })
         })
@@ -1698,19 +1719,112 @@ fn sample_loop(n: usize, every: f64, sample: Rc<dyn Fn() -> Option<String>>, val
 // ------------------------------------------------------------------------------------ heartbeat
 
 /// Main-thread latency probe: a 100 ms timer; a gap > 250 ms between two fires (minus time spent
-/// in QA steps themselves) is a main-thread stall.
+/// in QA steps themselves) is a main-thread stall. Each stall carries the main thread's CPU time
+/// across the gap (high: our own work; low: blocked — WindowServer / IPC / a lock), and a
+/// watchdog thread runs `sample <pid> 2` while a gap of more than [`SAMPLE_MS`] is still open
+/// (at most [`MAX_SAMPLES`] per run), so the stall record names the stack it was stuck in.
 struct Beat {
     _timer: Timer,
     last: Instant,
+    /// Main-thread CPU time (µs) at `last`.
+    last_cpu_us: u64,
     self_time: Duration,
     max_ms: f64,
     /// Longest gap since the last recorded step (`gap_ms` of the step record).
     step_max_ms: f64,
     beats: usize,
     stalls: Vec<String>,
+    watch: std::sync::Arc<BeatWatch>,
+}
+
+impl Drop for Beat {
+    fn drop(&mut self) {
+        self.watch.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 const STALL_MS: f64 = 250.0;
+/// An open gap this long gets a `sample` of the process.
+const SAMPLE_MS: u64 = 300;
+const MAX_SAMPLES: usize = 5;
+
+/// State the main thread shares with the stall watchdog.
+struct BeatWatch {
+    base: Instant,
+    /// Nanoseconds after `base` of the last beat.
+    last_ns: std::sync::atomic::AtomicU64,
+    /// Beat number of the gap already sampled (one `sample` per open gap).
+    beat: std::sync::atomic::AtomicU64,
+    sampled_beat: std::sync::atomic::AtomicU64,
+    samples: std::sync::atomic::AtomicUsize,
+    /// Sample report of the gap still open (taken by the beat that closes it).
+    report: std::sync::Mutex<Option<PathBuf>>,
+    stop: std::sync::atomic::AtomicBool,
+}
+
+impl BeatWatch {
+    fn mark(&self, now: Instant, beat: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.last_ns.store(now.duration_since(self.base).as_nanos() as u64, Relaxed);
+        self.beat.store(beat, Relaxed);
+    }
+
+    /// Every 50 ms: an open gap past [`SAMPLE_MS`] (not yet sampled) → `sample <pid> 2` next to
+    /// the results file.
+    fn run(self: std::sync::Arc<Self>, dir: PathBuf) {
+        use std::sync::atomic::Ordering::Relaxed;
+        while !self.stop.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+            let open = self.base.elapsed().as_nanos() as u64 - self.last_ns.load(Relaxed);
+            let beat = self.beat.load(Relaxed);
+            if open < SAMPLE_MS * 1_000_000 || self.sampled_beat.load(Relaxed) == beat || self.samples.load(Relaxed) >= MAX_SAMPLES {
+                continue;
+            }
+            self.sampled_beat.store(beat, Relaxed);
+            self.samples.fetch_add(1, Relaxed);
+            let path = dir.join(format!("stall-sample-{:.3}.txt", unix_now()));
+            let child = std::process::Command::new("/usr/bin/sample")
+                .args([std::process::id().to_string().as_str(), "2", "-file"])
+                .arg(&path)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            if let Ok(mut child) = child {
+                *self.report.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+                std::thread::spawn(move || child.wait());
+            }
+        }
+    }
+}
+
+/// CPU time (user + system, µs) the main thread used so far (`thread_info(THREAD_BASIC_INFO)`).
+fn main_thread_cpu_us(port: u32) -> u64 {
+    unsafe extern "C" {
+        fn thread_info(thread: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    const THREAD_BASIC_INFO: i32 = 3;
+    // `thread_basic_info`: user_time {s, µs}, system_time {s, µs}, cpu_usage, policy, run_state,
+    // flags, suspend_count, sleep_time.
+    let mut info = [0i32; 10];
+    let mut count = info.len() as u32;
+    // SAFETY: `info` holds THREAD_BASIC_INFO_COUNT integers; `port` names a live thread.
+    if unsafe { thread_info(port, THREAD_BASIC_INFO, info.as_mut_ptr(), &mut count) } != 0 {
+        return 0;
+    }
+    let us = |s: i32, u: i32| s as u64 * 1_000_000 + u as u64;
+    us(info[0], info[1]) + us(info[2], info[3])
+}
+
+thread_local! {
+    /// The main thread's mach port (`mach_thread_self`, taken once: each call adds a right).
+    static MAIN_PORT: u32 = {
+        unsafe extern "C" {
+            fn mach_thread_self() -> u32;
+        }
+        // SAFETY: plain mach call on the current (main) thread.
+        unsafe { mach_thread_self() }
+    };
+}
 
 pub fn add_self_time(d: Duration) {
     BEAT.with(|b| {
@@ -1724,19 +1838,30 @@ pub fn add_self_time(d: Duration) {
 
 fn beat_tick() {
     let step = QA.with(|q| q.borrow().current.clone());
+    let cpu = MAIN_PORT.with(|p| main_thread_cpu_us(*p));
     BEAT.with(|b| {
         let Ok(mut b) = b.try_borrow_mut() else { return };
         let Some(b) = b.as_mut() else { return };
         let now = Instant::now();
         let gap = now.duration_since(b.last).saturating_sub(b.self_time);
+        let cpu_ms = cpu.saturating_sub(b.last_cpu_us) as f64 / 1000.0;
         b.self_time = Duration::ZERO;
         b.last = now;
+        b.last_cpu_us = cpu;
         b.beats += 1;
+        b.watch.mark(now, b.beats as u64);
+        let sample = b.watch.report.lock().unwrap_or_else(|e| e.into_inner()).take();
         let ms = gap.as_secs_f64() * 1000.0;
         b.max_ms = b.max_ms.max(ms);
         b.step_max_ms = b.step_max_ms.max(ms);
         if ms > STALL_MS {
-            let msg = format!("{ms:.0} ms gap ending at {:.3} during '{step}'", unix_now());
+            // Our own work keeps the main thread on a CPU; a blocked one (WindowServer, IPC, a
+            // lock) barely uses any.
+            let kind = if cpu_ms >= ms * 0.5 { "busy: own work" } else { "blocked: low CPU" };
+            let mut msg = format!("{ms:.0} ms gap ending at {:.3} during '{step}' (main-thread CPU {cpu_ms:.0} ms, {kind})", unix_now());
+            if let Some(p) = sample {
+                msg.push_str(&format!("; sample {}", p.display()));
+            }
             log(&format!("qa: heartbeat stall: {msg}"));
             b.stalls.push(msg);
         }
@@ -1747,18 +1872,36 @@ fn heartbeat(arg: &str) -> StepResult {
     match arg {
         "" | "start" => {
             let timer = Timer::repeating(0.1, beat_tick);
+            let now = Instant::now();
+            let watch = std::sync::Arc::new(BeatWatch {
+                base: now,
+                last_ns: Default::default(),
+                beat: Default::default(),
+                sampled_beat: Default::default(),
+                samples: Default::default(),
+                report: Default::default(),
+                stop: Default::default(),
+            });
+            let dir = QA.with(|q| q.borrow().results.as_ref().and_then(|p| p.parent().map(PathBuf::from))).unwrap_or_else(crate::dev::snap_dir);
+            let w = watch.clone();
+            std::thread::Builder::new()
+                .name("qa-stall-watch".into())
+                .spawn(move || w.run(dir))
+                .map_err(|e| format!("stall watchdog: {e}"))?;
             BEAT.with(|b| {
                 *b.borrow_mut() = Some(Beat {
                     _timer: timer,
-                    last: Instant::now(),
+                    last: now,
+                    last_cpu_us: MAIN_PORT.with(|p| main_thread_cpu_us(*p)),
                     self_time: Duration::ZERO,
                     max_ms: 0.0,
                     step_max_ms: 0.0,
                     beats: 0,
                     stalls: Vec::new(),
+                    watch,
                 })
             });
-            Ok("heartbeat every 100 ms".into())
+            Ok(format!("heartbeat every 100 ms; stalls > {SAMPLE_MS} ms still open get `sample <pid> 2` (≤ {MAX_SAMPLES})"))
         }
         "check" | "stop" => {
             let summary = BEAT.with(|b| {

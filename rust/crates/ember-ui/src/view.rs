@@ -330,6 +330,11 @@ pub(crate) enum Modifier {
     ZIndex(f64),
     Hidden,
     Id(u64),
+    /// SwiftUI `_ConditionalContent` / `switch` branch identity: the content's identity gains the
+    /// branch tag (no wrapper node, unlike `.id`), so views of different branches at the same
+    /// position never share layers — the old branch is removed and the new one inserted (default
+    /// `.opacity` transitions under an animation) instead of morphing into each other.
+    Branch(u64),
     /// Hash for an optional skip-relayout optimisation (not used: every subtree re-lays out).
     #[allow(dead_code)]
     Equatable(u64),
@@ -385,8 +390,18 @@ impl View {
     pub(crate) fn ptr(&self) -> usize {
         Rc::as_ptr(&self.0) as *const () as usize
     }
+    /// An empty SwiftUI view list: `EmptyView`, an `if` without `else` whose condition is false, and
+    /// any modifiers applied to one (SwiftUI applies modifiers per list element, so with no element
+    /// they produce nothing). Stacks skip such a child entirely — no slot, no spacing — and its
+    /// modifiers (`.frame`, `.animation`, `.onAppear`, …) never run.
     pub fn is_empty(&self) -> bool {
-        matches!(self.node(), Node::Empty)
+        match self.node() {
+            Node::Empty => true,
+            Node::Modified(c, _) => c.is_empty(),
+            Node::Group(ch) => ch.iter().all(View::is_empty),
+            Node::ForEach(items) => items.iter().all(|(_, v)| v.is_empty()),
+            _ => false,
+        }
     }
 }
 
@@ -561,6 +576,28 @@ impl ForEach {
             .map(|it| {
                 let k = hash_of(&id(&it));
                 (k, content(it).into_view())
+            })
+            .collect();
+        View::new(Node::ForEach(children))
+    }
+
+    /// `ForEach` whose rows are built on demand: `content` runs only for the rows a layout
+    /// actually sizes or places, so inside a `LazyVStack`/`LazyHStack` the rows outside the
+    /// visible window (± one viewport) cost nothing but their id — SwiftUI's lazy-stack
+    /// behaviour for long lists (transcripts with thousands of segments). Each row is one view
+    /// (a `Group` returned by `content` is not flattened into the parent).
+    pub fn lazy<T, K, V>(items: Rc<[T]>, id: impl Fn(&T) -> K, content: impl Fn(&T) -> V + 'static) -> View
+    where
+        T: 'static,
+        K: Hash,
+        V: IntoView,
+    {
+        let content: Rc<dyn Fn(&T) -> View> = Rc::new(move |t| content(t).into_view());
+        let children = (0..items.len())
+            .map(|i| {
+                let k = hash_of(&id(&items[i]));
+                let (items, content) = (items.clone(), content.clone());
+                (k, View::new(Node::EnvReader(Rc::new(move |_: &Env| content(&items[i])))))
             })
             .collect();
         View::new(Node::ForEach(children))

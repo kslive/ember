@@ -212,8 +212,10 @@ fn did_finish_launching(ctx: Rc<AppContext>) {
 
     let menu_bar = MenuBar::new(&ctx, Rc::new(activate_app));
     if invisible {
-        // Its menu is still built and driven programmatically (`menu:status/…`).
-        menu_bar.status_item().set_visible(false);
+        // Its menu is still built and driven programmatically (`menu:status/…`). Removed, not
+        // `isVisible = false`: that persists `NSStatusItem VisibleCC Item-0 = 0` into the shared
+        // `com.kslff.ember.rs` domain (cfprefsd ignores the temp home) and hides the user's icon.
+        menu_bar.status_item().remove_from_menu_bar();
     }
     #[cfg(not(feature = "prod"))]
     let autoquit = dev::autoquit_after().map(|secs| {

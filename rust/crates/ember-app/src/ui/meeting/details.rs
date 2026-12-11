@@ -33,7 +33,8 @@ pub struct MeetingDetailsProps {
     pub templates: Vec<SummaryTemplate>,
     pub editor: Rc<SummaryEditorModel>,
     pub meeting: Meeting,
-    pub segments: Vec<TranscriptSegment>,
+    /// Shared, not copied per render (long transcripts hold thousands of segments).
+    pub segments: Rc<[TranscriptSegment]>,
     pub summary: Option<MeetingSummary>,
     pub is_processing: bool,
     pub progress: Option<ProcessingProgress>,
@@ -348,10 +349,11 @@ fn transcript_pane(c: &Ctx) -> View {
         Text::new(c.t("meeting.processing")).font(EmberType::regular(13.5)).foreground(EmberColor::TEXT3).into_view()
     } else {
         let (me, them) = (c.t("speaker.me.short"), c.t("speaker.them.short"));
-        ForEach::new(
+        // Lazy rows: only the segments near the visible part of the transcript are built.
+        ForEach::lazy(
             c.p.segments.clone(),
             |seg: &TranscriptSegment| seg.id.clone(),
-            move |seg: TranscriptSegment| {
+            move |seg: &TranscriptSegment| {
                 let tag: View = match SpeakerLabel::tag(seg.source, &me, &them) {
                     Some(lbl) => Text::new(lbl).font(EmberType::mono(11.0)).foreground(EmberColor::accent_text()).fixed_size().into_view(),
                     None => Color::CLEAR.into_view(),
@@ -364,7 +366,7 @@ fn transcript_pane(c: &Ctx) -> View {
                     Group::new(views![tag])
                         .frame(FrameSpec::new().width(27.0).alignment(Alignment::LEADING))
                         .padding_edges(Edges::TOP, 2.0),
-                    Text::new(seg.text).font(EmberType::regular(14.5)).line_spacing(8.0).foreground(EmberColor::TEXT),
+                    Text::new(seg.text.clone()).font(EmberType::regular(14.5)).line_spacing(8.0).foreground(EmberColor::TEXT),
                     Spacer::min_length(0.0),
                 ])
                 .alignment(VAlign::Top)

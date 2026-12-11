@@ -17,7 +17,7 @@ use ember_core::{ModelDownloadState, RecordingStatus, TranscriptSegment, Transcr
 use ember_platform::calendar::Access;
 use ember_platform::http::CancelToken;
 use ember_platform::notify::AuthStatus;
-use ember_summary::{LiveContextEntry, LiveEvent, Phase, SummaryEvent, SummaryStatus};
+use ember_summary::{CloudCredential, CloudProvider, LiveContextEntry, LiveEvent, Phase, SummaryEvent, SummaryStatus};
 
 /// Redirects `~` (NSFileManager / NSUserDefaults) and the defaults domain into a scratch dir.
 /// Must be the first thing `main` does — before any Foundation call.
@@ -369,7 +369,6 @@ impl AsrApi for FakeAsr {
         samples: &[f32],
         meeting_id: &str,
         source: TranscriptSource,
-        _language: &str,
         _engine: TranscriptionEngine,
     ) -> Vec<TranscriptSegment> {
         if samples.is_empty() {
@@ -393,7 +392,7 @@ impl AsrApi for FakeAsr {
         }
         vec![seg]
     }
-    fn transcribe_url(&self, url: &Path, meeting_id: &str, _language: &str, _strict: bool) -> Vec<TranscriptSegment> {
+    fn transcribe_url(&self, url: &Path, meeting_id: &str) -> Vec<TranscriptSegment> {
         self.journal.push(format!("asr.file {}", url.file_name().unwrap().to_string_lossy()));
         vec![TranscriptSegment::new(meeting_id, "from mixed file", 0.0, 1.0, TranscriptSource::Unknown)]
     }
@@ -464,12 +463,14 @@ impl SummaryApi for FakeSummary {
     fn abort_requested(&self) -> bool {
         self.abort.load(Ordering::SeqCst)
     }
-    fn resolve_cloud_model(&self, _key: &str, _stored: Option<&str>, _fast: bool, _c: &CancelToken) -> Result<Option<String>, String> {
+    /// Journals which provider/region the pipeline routed to; never a network call.
+    fn resolve_cloud_model(&self, cred: &CloudCredential, _stored: Option<&str>, _fast: bool, _c: &CancelToken) -> Result<Option<String>, String> {
+        self.journal.push(format!("sum.cloud {} {:?} key={}", cred.provider.id(), cred.region, cred.key));
         Err("no cloud in tests".into())
     }
     fn summarize_cloud(
         &self,
-        _key: &str,
+        _cred: &CloudCredential,
         _model: &str,
         _transcript: &str,
         _language_code: &str,
@@ -545,13 +546,15 @@ impl CallDetectApi for FakeCallDetect {
 /// OS integrations: authorized notifications are recorded, nothing reaches the system.
 pub struct FakePlatform {
     pub journal: Journal,
+    /// DeepSeek key (1.x secret).
     pub key: Mutex<Option<String>>,
+    pub glm_key: Mutex<Option<String>>,
     pub calendar_title: Mutex<Option<String>>,
 }
 
 impl FakePlatform {
     pub fn new(journal: Journal) -> Arc<Self> {
-        Arc::new(FakePlatform { journal, key: Mutex::new(None), calendar_title: Mutex::new(None) })
+        Arc::new(FakePlatform { journal, key: Mutex::new(None), glm_key: Mutex::new(None), calendar_title: Mutex::new(None) })
     }
     pub fn notifications(&self) -> Vec<String> {
         self.journal.entries().into_iter().filter_map(|e| e.strip_prefix("notify ").map(str::to_string)).collect()
@@ -589,8 +592,11 @@ impl PlatformApi for FakePlatform {
         self.journal.push(format!("login_item {on}"));
         on
     }
-    fn deepseek_key(&self) -> Option<String> {
-        self.key.lock().unwrap().clone()
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String> {
+        match provider {
+            CloudProvider::DeepSeek => self.key.lock().unwrap().clone(),
+            CloudProvider::Glm => self.glm_key.lock().unwrap().clone(),
+        }
     }
 }
 

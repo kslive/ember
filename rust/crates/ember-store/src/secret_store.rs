@@ -20,8 +20,7 @@ use aes_gcm::{Aes256Gcm, Key, Nonce};
 use ember_platform::prefs::Defaults;
 use sha2::{Digest, Sha256};
 
-/// The only account in use (`SettingsStore.swift:39`).
-pub const DEEPSEEK_ACCOUNT: &str = ember_core::SettingsStore::DEEPSEEK_ACCOUNT;
+use ember_core::{CloudProvider, SettingsStore};
 
 /// `SHA256(UTF8(uuid + salt))` → AES-256 key.
 pub fn derive_key(platform_uuid: &str, salt: &str) -> [u8; 32] {
@@ -244,18 +243,24 @@ pub fn delete(account: &str) -> bool {
     shared().delete(account)
 }
 
-/// `SettingsStore.deepseekKey()`: `""` counts as absent.
-pub fn deepseek_key() -> Option<String> {
-    get(DEEPSEEK_ACCOUNT).filter(|k| !k.is_empty())
+/// `SettingsStore.deepseekKey()` generalised to every cloud provider (account
+/// [`CloudProvider::account`]): `""` counts as absent.
+pub fn cloud_key(provider: CloudProvider) -> Option<String> {
+    get(provider.account()).filter(|k| !k.is_empty())
 }
 
-/// `SettingsStore.setDeepseekKey(_:)`.
-pub fn set_deepseek_key(key: &str) -> bool {
-    set(key, DEEPSEEK_ACCOUNT)
+/// `SettingsStore.setDeepseekKey(_:)` for any provider.
+pub fn set_cloud_key(provider: CloudProvider, key: &str) -> bool {
+    set(key, provider.account())
 }
 
-/// `SettingsStore.deleteDeepseekKey()`: deletes the secret and removes `ember.deepseekModel`.
-pub fn delete_deepseek_key() {
-    delete(DEEPSEEK_ACCOUNT);
-    ember_platform::prefs::remove(ember_core::SettingsStore::DEEPSEEK_MODEL_KEY);
+/// `SettingsStore.deleteDeepseekKey()` for any provider: deletes the secret and removes the
+/// provider's model choice (`ember.deepseekModel` / `ember.glmModel`) and, for GLM, its region.
+pub fn delete_cloud_key(provider: CloudProvider) {
+    delete(provider.account());
+    let prefs = ember_platform::prefs::standard();
+    prefs.remove(provider.model_key());
+    if provider == CloudProvider::Glm {
+        prefs.remove(SettingsStore::GLM_REGION_KEY);
+    }
 }

@@ -21,7 +21,7 @@ use ember_audio::{AudioLevel, AudioMixer, CallEvent, EngineEvent, LEVEL_BARS};
 use ember_core::{RecordingStatus, TranscriptSource};
 use ember_platform::calendar::Access;
 use ember_platform::notify::AuthStatus;
-use ember_summary::{DeepSeekClient, SummaryService};
+use ember_summary::{CloudClient, CloudProvider, SummaryService};
 
 /// Applies the `EMBER_BENCH_*` overrides to the startup services.
 pub fn apply(services: &mut Services) {
@@ -39,7 +39,7 @@ pub fn apply(services: &mut Services) {
         ));
     }
     if let Ok(base) = std::env::var("EMBER_BENCH_DEEPSEEK") {
-        services.summary = Arc::new(SummaryService::with_client(DeepSeekClient::with_base(base)));
+        services.summary = Arc::new(SummaryService::with_client(CloudClient::with_base(base)));
         services.platform = Arc::new(BenchPlatform);
     }
 }
@@ -134,8 +134,8 @@ impl PlatformApi for BenchPlatform {
     fn set_launch_at_login(&self, _on: bool) -> bool {
         false
     }
-    fn deepseek_key(&self) -> Option<String> {
-        Some("sk-bench-mock".into())
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String> {
+        (provider == CloudProvider::DeepSeek).then(|| "sk-bench-mock".into())
     }
 }
 

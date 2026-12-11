@@ -84,9 +84,20 @@ impl UpdaterModel {
     pub fn whats_new(&self) -> Option<WhatsNew> {
         self.whats_new.get()
     }
-    /// What's New body for the UI language (`ReleaseNotes.localizedSection`).
+    /// Release-notes What's New for the UI language (`ReleaseNotes.localizedSection`); `None`
+    /// while nothing or the 2.0 showcase is up.
     pub fn whats_new_text(&self, lang: AppLanguage) -> Option<(String, String)> {
-        self.whats_new.with(|w| w.as_ref().map(|w| (w.version.clone(), ReleaseNotes::localized_section(&w.body, lang))))
+        self.whats_new
+            .with(|w| w.as_ref().filter(|w| !w.showcase).map(|w| (w.version.clone(), ReleaseNotes::localized_section(&w.body, lang))))
+    }
+    /// The 2.0 showcase is up.
+    pub fn showcase_shown(&self) -> bool {
+        self.whats_new.with(|w| w.as_ref().is_some_and(|w| w.showcase))
+    }
+    /// Settings › Updates "What's new in 2.0": re-opens the showcase (also without an updater).
+    pub fn show_whats_new(&self) {
+        let wn = WhatsNew { version: self.current_version(), body: String::new(), showcase: true };
+        self.whats_new.set(Some(wn));
     }
     /// `autoUpdate`.
     pub fn auto_update(&self) -> bool {
@@ -130,7 +141,9 @@ impl UpdaterModel {
     pub fn restart(&self) {
         self.with(|s| s.restart());
     }
+    /// Button `whatsnew.ok` / backdrop tap / showcase close: records the version as announced.
     pub fn dismiss_whats_new(&self) {
+        self.whats_new.set(None);
         self.with(|s| s.dismiss_whats_new());
     }
     /// `NSApplicationDidBecomeActive` observer.

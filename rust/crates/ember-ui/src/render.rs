@@ -475,6 +475,10 @@ struct Mounted {
     abs: Point,
     opacity: f64,
     transform: CATransform3D,
+    /// The effect `transform` was built from (rotation-only changes animate the angle).
+    effect: Effect2D,
+    /// `RNode::offset` at the last update (offset-driven moves animate under repeating animations).
+    offset: Point,
     shadow: Option<RShadow>,
     blur: f64,
     clip: Option<(u64, Option<Simple>)>,
@@ -491,6 +495,9 @@ struct Mounted {
     /// Just moved to another parent under an animation (`m.frame` = old geometry in the new
     /// parent's space): the next frame animation uses explicit from-values.
     reparented: bool,
+    /// `.matchedGeometryEffect`: (structural slot, last render tree) — the source of the fading
+    /// copy when the element moves to another view.
+    matched_last: Option<(u64, Box<RNode>)>,
     /// The hoisted clip last applied to the content (and the content frame it was applied at).
     clip_path: Option<CFRetained<CGPath>>,
     clip_frame: CGRect,
@@ -517,6 +524,9 @@ pub(crate) trait Sink {
 struct Ghost {
     layer: Retained<CALayer>,
     parent: Option<(u64, u32)>,
+    /// Plane of the removed node: a top-level ghost (`parent` None) goes back to that plane's
+    /// root, above the natives and content of earlier planes (a closing dialog stays on top).
+    plane: u32,
     index: usize,
 }
 
@@ -570,7 +580,7 @@ impl Reconciler {
             self.mount(c, None, origin, 1.0, root_anim, &mut w, sink);
         }
         self.planes_used = w.plane + 1;
-        self.remove_unseen(root_anim);
+        self.remove_unseen(root_anim, root.removal_anims.as_deref().map(Vec::as_slice).unwrap_or(&[]));
         self.apply_order(sink);
         sink.end(self.planes_used);
     }
@@ -641,6 +651,19 @@ impl Reconciler {
         // (that would make a layer its own sublayer).
         let key = if w.chain.iter().any(|(a, _, _)| a.key == n.key) { n.key ^ 0x9e37_79b9_7f4a_7c15 } else { n.key };
         let id = (key, w.plane);
+        if !self.mounted.contains_key(&id) {
+            // A native view appeared or went away before this node: it changed plane. Its layer
+            // (with its content, masks and running animations — a repeating shimmer) moves to
+            // the new plane instead of being re-created; apply_order re-parents it.
+            let fno = self.frame_no;
+            let moved = (0..self.planes_used.max(w.plane + 1) + 1)
+                .map(|p| (key, p))
+                .find(|old| *old != id && self.mounted.get(old).is_some_and(|m| !m.mirror && m.seen != fno));
+            if let Some(old) = moved {
+                let m = self.mounted.remove(&old).unwrap();
+                self.mounted.insert(id, m);
+            }
+        }
         let fresh = !self.mounted.contains_key(&id);
         if fresh {
             let layer = CALayer::new();
@@ -654,9 +677,18 @@ impl Reconciler {
         let scheme = self.scheme;
         let scale = sink.scale();
         let fno = self.frame_no;
+        // Matched geometry moved to another view: fade pair (source copy out, element in).
+        let matched_move = match (anim, n.matched, self.mounted.get(&id).and_then(|m| m.matched_last.as_ref())) {
+            (Some(a), Some((_, slot)), Some((last_slot, last))) if !fresh && *last_slot != slot => Some((a, last.clone())),
+            _ => None,
+        };
+        if let Some((a, last)) = &matched_move {
+            self.ghost_matched_source(id, last, n, abs_parent, *a, scale);
+        }
         {
             let m = self.mounted.get_mut(&id).unwrap();
             m.seen = fno;
+            m.matched_last = n.matched.map(|(_, slot)| (slot, Box::new(n.clone())));
             if m.parent != parent && !fresh {
                 // Reparented (matched geometry): the frame animation in `apply_container` runs
                 // from the old geometry expressed in the new parent's space, with explicit
@@ -715,6 +747,9 @@ impl Reconciler {
                 let m = self.mounted.get(&id).unwrap();
                 run_transition(&m.layer, n, &effects, &a, true);
             }
+        if let Some((a, _)) = matched_move {
+            run_transition(&self.mounted.get(&id).unwrap().layer, n, &[TransitionEffect::Opacity], &a, true);
+        }
         let layer = self.mounted.get(&id).unwrap().layer.clone();
         self.order.entry((parent, w.plane)).or_default().push(layer);
         // Children.
@@ -734,7 +769,10 @@ impl Reconciler {
         let _ = start_plane;
     }
 
-    fn remove_unseen(&mut self, root_anim: Option<Animation>) {
+    /// `removal_anims`: (top-level node key, animation) of content emptied under a changed
+    /// `.animation(_:value:)` — the modifier sits inside the parent, so the parent's animation
+    /// doesn't carry it.
+    fn remove_unseen(&mut self, root_anim: Option<Animation>, removal_anims: &[(u64, Animation)]) {
         let fno = self.frame_no;
         let gone: Vec<(u64, u32)> = self.mounted.iter().filter(|(_, m)| m.seen != fno).map(|(k, _)| *k).collect();
         if gone.is_empty() {
@@ -745,9 +783,9 @@ impl Reconciler {
         for id in &gone {
             let m = self.mounted.remove(id).unwrap();
             let topmost = m.parent.map(|p| !gone_set.contains(&p)).unwrap_or(true);
-            removed.push((m, topmost));
+            removed.push((*id, m, topmost));
         }
-        for (m, topmost) in removed {
+        for (id, m, topmost) in removed {
             if !topmost {
                 continue;
             }
@@ -755,32 +793,70 @@ impl Reconciler {
                 Some(p) => self.mounted.get(&p).and_then(|pm| pm.anim),
                 None => root_anim,
             };
-            let a = m.transition.as_ref().and_then(|t| t.animation).or(parent_anim);
+            let keyed = removal_anims.iter().find(|(k, _)| *k == id.0).map(|(_, a)| *a);
+            let a = m.transition.as_ref().and_then(|t| t.animation).or(keyed).or(parent_anim);
             match a {
                 Some(a) if !m.mirror => {
                     let effects = m.transition.as_ref().map(|t| t.removal.clone()).unwrap_or_else(|| vec![TransitionEffect::Opacity]);
-                    let index = m.layer.superlayer().and_then(|s| unsafe { s.sublayers() }).map(|subs| subs.iter().position(|l| crate::render::same(&l, &m.layer)).unwrap_or(usize::MAX)).unwrap_or(usize::MAX);
-                    let ghost_layer = m.layer.clone();
-                    self.ghosts.borrow_mut().push(Ghost { layer: ghost_layer.clone(), parent: m.parent, index });
-                    let ghosts = self.ghosts.clone();
-                    let gl = ghost_layer.clone();
-                    CATransaction::begin();
-                    let done = RcBlock::new(move || {
-                        crate::guard::contain("ember-ui removal completion", || {
-                            gl.removeFromSuperlayer();
-                            if let Ok(mut g) = ghosts.try_borrow_mut() {
-                                g.retain(|g| !crate::render::same(&g.layer, &gl));
-                            }
-                        });
-                    });
-                    // SAFETY: block lives until CA calls it.
-                    unsafe { CATransaction::setCompletionBlock(Some(&done)) };
-                    run_removal(&ghost_layer, &m, &effects, &a);
-                    CATransaction::commit();
+                    self.push_ghost(id.1, &m, &m.layer, &effects, &a);
                 }
                 _ => m.layer.removeFromSuperlayer(),
             }
         }
+    }
+
+    /// Keeps `layer` (the removed node `m`'s layer, or a copy of it) at `m`'s place in z-order
+    /// while its removal transition runs, then detaches it.
+    fn push_ghost(&self, plane: u32, m: &Mounted, layer: &Retained<CALayer>, effects: &[TransitionEffect], a: &Animation) {
+        let index = m.layer.superlayer().and_then(|s| unsafe { s.sublayers() }).map(|subs| subs.iter().position(|l| same(&l, &m.layer)).unwrap_or(usize::MAX)).unwrap_or(usize::MAX);
+        self.ghosts.borrow_mut().push(Ghost { layer: layer.clone(), parent: m.parent, plane, index });
+        let ghosts = self.ghosts.clone();
+        let gl = layer.clone();
+        CATransaction::begin();
+        let done = RcBlock::new(move || {
+            crate::guard::contain("ember-ui removal completion", || {
+                gl.removeFromSuperlayer();
+                if let Ok(mut g) = ghosts.try_borrow_mut() {
+                    g.retain(|g| !same(&g.layer, &gl));
+                }
+            });
+        });
+        // SAFETY: block lives until CA calls it.
+        unsafe { CATransaction::setCompletionBlock(Some(&done)) };
+        run_removal(layer, m, effects, a);
+        CATransaction::commit();
+    }
+
+    /// `.matchedGeometryEffect` moved to another view under `a` (SwiftUI removes the source view
+    /// and inserts the destination): a copy of the source content stays at the source's place in
+    /// z-order, fading out while following the same frame interpolation as the moving element
+    /// (which fades in at the destination). The copy is mounted fresh from the source's last
+    /// render tree, then updated to the destination frame (in the old parent's space) under `a`.
+    fn ghost_matched_source(&self, id: (u64, u32), old: &RNode, n: &RNode, abs_parent: Point, a: Animation, scale: f64) {
+        let Some(m) = self.mounted.get(&id) else { return };
+        let old_parent_abs = Point::new(m.abs.x - m.frame.origin.x, m.abs.y - m.frame.origin.y);
+        let mut dest = n.clone();
+        dest.frame.origin = Point::new(abs_parent.x + n.frame.origin.x - old_parent_abs.x, abs_parent.y + n.frame.origin.y - old_parent_abs.y);
+        // The copy is a plain subtree: no matched-geometry bookkeeping of its own.
+        fn unmatched(n: &mut RNode) {
+            n.matched = None;
+            n.children.iter_mut().for_each(unmatched);
+        }
+        let wrap = |mut node: RNode| {
+            unmatched(&mut node);
+            let mut r = RNode::new(0, Rect::ZERO, RKind::Group);
+            r.children = vec![node];
+            r
+        };
+        let holder = CALayer::new();
+        configure_new_layer(&holder);
+        let mut sink = SingleSink { root: holder.clone(), scale };
+        let mut copy = Reconciler::new(self.scheme);
+        copy.update(&wrap(old.clone()), &mut sink, None, None);
+        copy.update(&wrap(dest), &mut sink, Some(a), None);
+        // SAFETY: plain getter.
+        let Some(top) = unsafe { holder.sublayers() }.and_then(|s| s.firstObject()) else { return };
+        self.push_ghost(id.1, m, &top, &[TransitionEffect::Opacity], &a);
     }
 
     fn apply_order(&mut self, sink: &mut dyn Sink) {
@@ -809,7 +885,7 @@ impl Reconciler {
             if let Some(children) = self.order.get(&(pid, plane)) {
                 list.extend(children.iter().cloned());
             }
-            for g in ghosts.iter().filter(|g| g.parent == pid) {
+            for g in ghosts.iter().filter(|g| g.parent == pid && (pid.is_some() || g.plane == plane)) {
                 let i = g.index.min(list.len());
                 list.insert(i, g.layer.clone());
             }
@@ -886,6 +962,8 @@ fn new_mounted(layer: Retained<CALayer>, parent: Option<(u64, u32)>, frame: u64,
         abs: Point::ZERO,
         opacity: 1.0,
         transform: identity3d(),
+        effect: Effect2D::identity(),
+        offset: Point::ZERO,
         shadow: None,
         blur: 0.0,
         clip: None,
@@ -902,6 +980,7 @@ fn new_mounted(layer: Retained<CALayer>, parent: Option<(u64, u32)>, frame: u64,
         clip_frame: CGRect::default(),
         content_scheme: ColorScheme::Dark,
         reparented: false,
+        matched_last: None,
     }
 }
 
@@ -977,7 +1056,25 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
         let pos = Point::new(f.mid_x(), f.mid_y());
         let bounds = CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: f.size.width, height: f.size.height } };
         let reparented = std::mem::take(&mut m.reparented);
+        // A repeating animation (`.animation(.repeatForever…, value:)` blinks/pulses) never drives
+        // layout geometry: a frame change landing in its transaction would otherwise oscillate
+        // forever (the recording caret swept left↔right); such a change applies at once. An
+        // `.offset` change is a render effect in SwiftUI, though (a shimmer band sweeping under
+        // `repeatForever`): its part of the move runs as an additive position animation under
+        // its own key, so later renders (layout settling, the band following its container's
+        // width, other animations of `position`) move the model while the sweep keeps running
+        // relative to it — SwiftUI re-targets the running offset animation the same way.
+        let offset_delta = Point::new(n.offset.x - m.offset.x, n.offset.y - m.offset.y);
         if let Some(a) = anim
+            && a.is_repeating()
+            && (offset_delta.x != 0.0 || offset_delta.y != 0.0)
+            && m.frame != Rect::ZERO {
+                let sweep = a.ca_animation("position", Some(&ns_point(Point::new(-offset_delta.x, -offset_delta.y))), Some(&ns_point(Point::ZERO)));
+                sweep.setAdditive(true);
+                l.addAnimation_forKey(&sweep, Some(&NSString::from_str("offset")));
+            }
+        if let Some(a) = anim
+            && !a.is_repeating()
             && m.frame != Rect::ZERO {
                 let old_pos = ns_point(Point::new(m.frame.mid_x(), m.frame.mid_y()));
                 let old_b = ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: m.frame.size.width, height: m.frame.size.height } });
@@ -1003,6 +1100,7 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
         m.frame = f;
     }
     m.abs = Point::new(abs_parent.x + f.origin.x, abs_parent.y + f.origin.y);
+    m.offset = n.offset;
     // Opacity.
     if m.opacity != n.opacity {
         if let Some(a) = anim {
@@ -1015,15 +1113,28 @@ fn apply_container(m: &mut Mounted, n: &RNode, abs_parent: Point, anim: Option<A
         l.setAllowsGroupOpacity(n.group_opacity);
         m.group = n.group_opacity;
     }
-    // Transform.
+    // Transform. A change of only the rotation angle (centre anchor, uniform scale) animates the
+    // angle itself, additively over the model transform: a matrix animation can't express turns —
+    // 0° → 360° (a spinner) is identity → identity and never moves.
     let t = transform_for(&n.effect, f.size, None);
-    if !t3d_eq(&m.transform, &t) {
+    let (oe, ne) = (m.effect, n.effect);
+    let rotation_only = oe.rotation != ne.rotation && oe.sx == ne.sx && oe.sy == ne.sy && oe.anchor == ne.anchor && ne.anchor == UnitPoint::CENTER && ne.sx == ne.sy;
+    if rotation_only {
+        if let Some(a) = anim {
+            let rot = a.ca_animation("transform.rotation.z", Some(&NSNumber::new_f64(oe.rotation - ne.rotation)), Some(&NSNumber::new_f64(0.0)));
+            rot.setAdditive(true);
+            l.addAnimation_forKey(&rot, Some(&NSString::from_str("transform.rotation.z")));
+        }
+        l.setTransform(t);
+        m.transform = t;
+    } else if !t3d_eq(&m.transform, &t) {
         if let Some(a) = anim {
             animate(l, "transform", Some(&ns_transform(m.transform)), &ns_transform(t), &a);
         }
         l.setTransform(t);
         m.transform = t;
     }
+    m.effect = ne;
     // Shadow (only on the node's own plane container).
     let shadow = if own { n.shadow.clone() } else { None };
     if m.shadow != shadow {
@@ -1585,10 +1696,15 @@ fn set_content_frame(l: &CALayer, frame: CGRect, anim: Option<Animation>) {
     if l.frame() == frame {
         return;
     }
-    if let Some(a) = anim {
+    if let Some(a) = anim
+        && !a.is_repeating()
+    {
+        // From the presentation value, or the current model value for a layer never committed
+        // (a fresh copy, e.g. the fading source of a matched-geometry move).
+        let (op, ob) = (l.position(), l.bounds());
         let mid = Point::new(frame.origin.x + frame.size.width / 2.0, frame.origin.y + frame.size.height / 2.0);
-        animate(l, "position", None, &ns_point(mid), &a);
-        animate(l, "bounds", None, &ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: frame.size }), &a);
+        animate(l, "position", Some(&ns_point(Point::new(op.x, op.y))), &ns_point(mid), &a);
+        animate(l, "bounds", Some(&ns_rect(ob)), &ns_rect(CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: frame.size }), &a);
     }
     l.setFrame(frame);
 }

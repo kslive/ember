@@ -16,7 +16,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSControlTextEditingDelegate, NSFocusRingType, NSFont, NSLineBreakMode, NSSecureTextField, NSTextField,
+    NSControlTextEditingDelegate, NSFocusRingType, NSLineBreakMode, NSSecureTextField, NSTextField,
     NSTextFieldDelegate, NSTextView, NSView,
 };
 use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
@@ -297,7 +297,7 @@ impl NativeSpec for FieldSpec {
         let w = match p.width {
             Some(w) if w.is_finite() => w,
             // Ideal width: the placeholder (SwiftUI sizes an unconstrained plain field to its prompt).
-            _ => placeholder_width(&self.placeholder, &font.ns_font()),
+            _ => placeholder_width(&self.placeholder, &font),
         };
         Size::new(w, h)
     }
@@ -312,10 +312,27 @@ impl NativeSpec for FieldSpec {
     }
 }
 
-fn placeholder_width(s: &str, font: &NSFont) -> f64 {
+/// Width of `s` as a label in `font`, memoized: layout asks on every render and measuring builds a
+/// throwaway `NSTextField`.
+fn placeholder_width(s: &str, font: &Font) -> f64 {
+    thread_local! {
+        static WIDTHS: RefCell<HashMap<(String, Font), f64>> = RefCell::new(HashMap::new());
+    }
+    let key = (s.to_string(), font.clone());
+    if let Some(w) = WIDTHS.with(|m| m.borrow().get(&key).copied()) {
+        return w;
+    }
     let label = NSTextField::labelWithString(&NSString::from_str(s), mtm());
-    label.setFont(Some(font));
-    label.intrinsicContentSize().width.ceil()
+    label.setFont(Some(&font.ns_font()));
+    let w = label.intrinsicContentSize().width.ceil();
+    WIDTHS.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 256 {
+            m.clear();
+        }
+        m.insert(key, w);
+    });
+    w
 }
 
 /// SwiftUI `TextField(placeholder, text:)` + `.textFieldStyle(.plain)`.

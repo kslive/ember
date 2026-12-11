@@ -89,7 +89,7 @@ activate; Show = activate; Quit = `NSApp.terminate`.
 |---|---|
 | `is_enabled()` | updater compiled in (dev flavor without `EMBER_UPDATE_FEED` → false; UI shows idle) |
 | `phase() -> UpdaterPhase` | `phase` (Home pill, Settings › Updates; mapping in ember-updater API.md) |
-| `whats_new() -> Option<WhatsNew>`, `whats_new_text(lang) -> Option<(version, localized body)>` | `whatsNew` + `ReleaseNotes.localizedSection` |
+| `whats_new() -> Option<WhatsNew>`, `whats_new_text(lang) -> Option<(version, localized body)>` (release notes only), `showcase_shown()`, `show_whats_new()` (Settings › Updates re-opens the 2.0 showcase) | `whatsNew` + `ReleaseNotes.localizedSection` |
 | `auto_update()`, `set_auto_update(bool)` | `autoUpdate` |
 | `current_version()`, `last_check()` | `currentVersion`, `lastCheck` |
 | `check_now()`, `update()`, `restart()`, `dismiss_whats_new()`, `check_in_background()`, `did_become_active()` | same |

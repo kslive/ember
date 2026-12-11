@@ -1,5 +1,9 @@
 //! Shared building blocks of `SettingsView` (card, settingRow, segmented, select fields, …).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use ember_core::models::{ModelBadge, ModelDownloadState};
@@ -56,17 +60,14 @@ pub(crate) fn failed_text(s: Option<&ModelDownloadState>) -> Option<String> {
     }
 }
 
-/// Mono 10.5 uppercase caption (`sectionTitle`, field captions).
-pub(crate) fn caption(title: &str, tracking: f64) -> View {
-    Text::new(title)
-        .font(EmberType::mono(10.5))
-        .tracking(tracking)
-        .text_case(Some(TextCase::Uppercase))
-        .foreground(EmberColor::TEXT3)
+/// Field caption (Ember 2.0: plain sentence case, no mono caps). `_tracking` is ignored.
+pub(crate) fn caption(title: &str, _tracking: f64) -> View {
+    Text::new(title).font(EmberType::medium(12.0)).foreground(EmberColor::TEXT3).into_view()
 }
 
+/// Section heading above a group of cards (Ember 2.0: sentence case).
 pub(crate) fn section_title(title: &str) -> View {
-    caption(title, 0.63)
+    Text::new(title).font(EmberType::semibold(13.0)).foreground(EmberColor::TEXT2).padding_edges(Edges::LEADING, 2.0)
 }
 
 pub(crate) fn card(children: Vec<View>) -> View {
@@ -80,14 +81,6 @@ pub(crate) fn card(children: Vec<View>) -> View {
         .clip_shape(RoundedRectangle::new(14.0))
 }
 
-pub(crate) fn title_text(s: &str) -> View {
-    Text::new(s).font(EmberType::semibold(15.0)).foreground(EmberColor::TEXT).into_view()
-}
-
-pub(crate) fn desc_text(s: &str) -> View {
-    Text::new(s).font(EmberType::regular(13.0)).foreground(EmberColor::TEXT2).into_view()
-}
-
 pub(crate) fn note(text: &str) -> View {
     Text::new(text)
         .font(EmberType::regular(12.5))
@@ -95,26 +88,139 @@ pub(crate) fn note(text: &str) -> View {
         .fixed_size_axes(false, true)
 }
 
-/// `settingRow(_:_:glyph:trailing:)` (glyph is never passed in 1.7.1).
-pub(crate) fn setting_row(title: &str, desc: Option<&str>, trailing: View) -> View {
-    card(views![HStack::new(views![
-        VStack::new(views![title_text(title), desc.map(desc_text)]).alignment(HAlign::Leading).spacing(4.0),
-        Spacer::min_length(12.0),
+/// Ember 2.0 settings row: title (+ optional one-line description) on the left, control on the right.
+pub(crate) fn row(title: &str, desc: Option<&str>, trailing: View) -> View {
+    HStack::new(views![
+        row_text(title, desc),
+        Spacer::min_length(16.0),
         trailing,
     ])
     .alignment(VAlign::Center)
-    .spacing(16.0)])
+    .padding_edges(Edges::VERTICAL, 13.0)
 }
 
-/// `segmentCard(_:_:control:)`.
-pub(crate) fn segment_card(title: &str, desc: &str, control: View) -> View {
-    card(views![VStack::new(views![
-        title_text(title),
-        desc_text(desc).padding_edges(Edges::TOP, 4.0).padding_edges(Edges::BOTTOM, 16.0),
-        control,
+/// Ember 2.0 row whose control sits under the text (paths, pickers, wide segmented controls).
+pub(crate) fn block_row(title: &str, desc: Option<&str>, content: View) -> View {
+    VStack::new(views![row_text(title, desc), content])
+        .alignment(HAlign::Leading)
+        .spacing(10.0)
+        .padding_edges(Edges::VERTICAL, 13.0)
+        .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::LEADING))
+}
+
+fn row_text(title: &str, desc: Option<&str>) -> View {
+    VStack::new(views![
+        Text::new(title).font(EmberType::medium(14.0)).foreground(EmberColor::TEXT),
+        desc.map(|d| Text::new(d).font(EmberType::regular(12.5)).foreground(EmberColor::TEXT2).fixed_size_axes(false, true)),
     ])
     .alignment(HAlign::Leading)
-    .spacing(0.0)])
+    .spacing(3.0)
+    .into_view()
+}
+
+/// Ember 2.0 grouped card: rows separated by hairlines (one card per section).
+pub(crate) fn group(rows: Vec<View>) -> View {
+    let mut items = Vec::with_capacity(rows.len() * 2);
+    for (i, r) in rows.into_iter().enumerate() {
+        if i > 0 {
+            items.push(Rectangle::new().fill(EmberColor::BORDER).height(1.0));
+        }
+        items.push(r);
+    }
+    VStack::new(items)
+        .alignment(HAlign::Leading)
+        .spacing(0.0)
+        .padding_edges(Edges::HORIZONTAL, 18.0)
+        .padding_edges(Edges::VERTICAL, 2.0)
+        .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::LEADING))
+        .background(EmberColor::SURFACE2)
+        .overlay(RoundedRectangle::new(14.0).stroke_border(EmberColor::BORDER, 1.0))
+        .clip_shape(RoundedRectangle::new(14.0))
+}
+
+/// Ember 2.0 section: heading + one grouped card.
+pub(crate) fn section(title: &str, rows: Vec<View>) -> View {
+    VStack::new(views![section_title(title), group(rows)])
+        .alignment(HAlign::Leading)
+        .spacing(8.0)
+        .padding_edges(Edges::TOP, 8.0)
+        .into_view()
+}
+
+/// The Ember 2.0 short text for a 1.7.1 key (`settings2.<key>`), else the 1.7.1 text.
+pub(crate) fn short_text(lang: AppLanguage, key: &str) -> String {
+    match ember_core::LocalizedStrings::get(lang, &format!("settings2.{key}")) {
+        Some(s) => s.to_string(),
+        None => ember_core::LocalizedStrings::lookup(lang, key),
+    }
+}
+
+/// Model card description of a speech model (Settings › Речь and onboarding).
+pub(crate) fn speech_model_desc(lang: AppLanguage, m: &ember_core::models::TranscriptionModelSpec) -> String {
+    use ember_core::models::TranscriptionEngine;
+    match m.engine {
+        TranscriptionEngine::TinyASR => short_text(lang, "model.tinyasr.desc"),
+        TranscriptionEngine::GigaAM => short_text(lang, "model.gigaam.desc") + " · " + &ram_hint(lang, m.ram_hint_gb),
+    }
+}
+
+/// Model card description of a local summary model (Settings › Саммари and onboarding).
+pub(crate) fn summary_model_desc(lang: AppLanguage, m: &ember_core::models::SummaryModelSpec) -> String {
+    m.note_key.map(|k| short_text(lang, k) + " · ").unwrap_or_default() + &ram_hint(lang, m.ram_hint_gb)
+}
+
+/// Summary catalog groups for the pickers, the group holding the recommended model first so it is
+/// visible without scrolling (onboarding and Settings › Саммари); other groups keep catalog order.
+pub(crate) fn summary_groups() -> Vec<ember_core::models::CatalogGroup<ember_core::models::SummaryModelSpec>> {
+    let mut groups = ember_core::models::SummaryCatalog::groups();
+    if let Some(i) = groups.iter().position(|g| g.models.iter().any(|m| m.badge == Some(ModelBadge::Recommended))) {
+        let recommended = groups.remove(i);
+        groups.insert(0, recommended);
+    }
+    groups
+}
+
+/// Short 2.0 title key of a speech catalog group.
+pub(crate) fn speech_group_key(title_key: &str) -> &str {
+    match title_key {
+        "models.group.compact" => "settings2.group.compact",
+        "models.group.russian" => "settings2.group.russian",
+        other => other,
+    }
+}
+
+fn ram_hint(lang: AppLanguage, gb: i64) -> String {
+    ember_core::localization::interpolate(ember_core::LocalizedStrings::lookup(lang, "model.ramHint"), &[("g", &gb.to_string())])
+}
+
+/// Bool binding onto a [`ember_core::SettingsStore`] property.
+pub(crate) fn store_bool(
+    cx: &Ctx,
+    get: fn(&ember_core::SettingsStore) -> bool,
+    set: fn(&mut ember_core::SettingsStore, bool),
+) -> Binding<bool> {
+    let (g, s) = (cx.deps.settings.clone(), cx.deps.settings.clone());
+    Binding::new(move || g.with(get), move |v| s.update(|st| set(st, v)))
+}
+
+/// A read-only path (middle-truncated mono) with an action button beside it.
+pub(crate) fn path_field(path: &str, action_title: &str, action: impl Fn() + 'static) -> View {
+    HStack::new(views![
+        Text::new(path)
+            .font(EmberType::mono(12.0))
+            .foreground(EmberColor::TEXT2)
+            .line_limit(Some(1))
+            .truncation_mode(TruncationMode::Middle)
+            .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::LEADING))
+            .padding_edges(Edges::HORIZONTAL, 12.0)
+            .height(34.0)
+            .background(EmberColor::SURFACE)
+            .overlay(RoundedRectangle::new(9.0).stroke_border(EmberColor::BORDER_STRONG, 1.0))
+            .clip_shape(RoundedRectangle::new(9.0)),
+        EmberButton::new(action_title, action).kind(EmberButtonKind::Secondary).height(34.0),
+    ])
+    .spacing(10.0)
+    .into_view()
 }
 
 /// Small accent/warn link button (`Button(...){ Text }.buttonStyle(.plain).hoverCursor()`).
@@ -152,11 +258,39 @@ impl SegItem {
     }
 }
 
+thread_local! {
+    /// Per segmented group: (hash of the last rendered inputs, identity generation). Stands in for
+    /// Swift's `SegItem.id = UUID()`.
+    static SEG_GENERATIONS: RefCell<HashMap<&'static str, (u64, u64)>> = RefCell::new(HashMap::new());
+}
+
 /// Inset segmented control: dark track, elevated neutral pill for the active item.
+///
+/// Swift's `SegItem` gets a fresh `UUID()` whenever SettingsView's body is re-evaluated for a
+/// change, so under an animation every item is removed + inserted (default `.opacity` transition, a
+/// cross-fade) while the matched pill slides. The items here get a new identity generation when the
+/// group's inputs (labels, glyphs, active item) change; idle re-renders and resizes keep it, as
+/// SwiftUI keeps an unchanged body.
 pub(crate) fn segmented(cx: &Ctx, items: Vec<SegItem>, group: &'static str) -> View {
+    let inputs = {
+        let mut h = DefaultHasher::new();
+        for it in &items {
+            (&it.label, it.symbol, it.flag, it.active).hash(&mut h);
+        }
+        h.finish()
+    };
+    let generation = SEG_GENERATIONS.with(|m| {
+        let mut m = m.borrow_mut();
+        let entry = m.entry(group).or_insert((inputs, 0));
+        if entry.0 != inputs {
+            *entry = (inputs, entry.1.wrapping_add(1));
+        }
+        entry.1
+    });
     let views: Vec<View> = items
         .into_iter()
-        .map(|it| {
+        .enumerate()
+        .map(|(index, it)| {
             let action = it.action.clone();
             let indicator = if it.active {
                 RoundedRectangle::new(8.0)
@@ -182,6 +316,8 @@ pub(crate) fn segmented(cx: &Ctx, items: Vec<SegItem>, group: &'static str) -> V
             )
             .button_style(ButtonStyle::Plain)
             .hover_cursor()
+            .id((group, generation, index))
+            .transition(Transition::opacity())
         })
         .collect();
     HStack::new(views)
@@ -247,7 +383,7 @@ fn select_field(
         let pop_open = open.clone();
         let pop = popover.clone();
         VStack::new(views![
-            caption(&caption_text, 0.63),
+            (!caption_text.is_empty()).then(|| caption(&caption_text, 0.63)),
             Button::new(move || toggle.update(|o| *o = !*o), select_face(&current))
                 .button_style(ButtonStyle::Plain)
                 .hover_cursor()
@@ -373,4 +509,24 @@ pub(crate) fn template_picker_field(
             .width(320.0)
             .frame(FrameSpec::new().max_height(360.0))
     })
+}
+
+/// Downloaded (ready or selected) models get a «Удалить с диска» link.
+pub(crate) fn is_deletable(s: ModelCardState) -> bool {
+    matches!(s, ModelCardState::Ready | ModelCardState::Selected)
+}
+
+/// Small trailing "Delete" link under a downloaded model card (opens the confirm dialog).
+pub(crate) fn delete_link(cx: &Ctx, pd: super::PendingModelDelete) -> View {
+    let pending = cx.vs.pending_delete.clone();
+    Button::new(
+        move || pending.set(Some(pd.clone())),
+        Text::new(cx.t("settings.model.delete"))
+            .font(EmberType::regular(12.0))
+            .foreground(EmberColor::TEXT3)
+            .content_shape(Rectangle::new()),
+    )
+    .button_style(press_style(None))
+    .hover_cursor()
+    .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::TRAILING))
 }

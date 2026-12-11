@@ -106,7 +106,7 @@ fn details(lang: AppLanguage, with_segments: bool, summary: bool, processing: bo
         templates: templates(),
         editor,
         meeting: meeting(lang),
-        segments: if with_segments { segments(lang) } else { Vec::new() },
+        segments: if with_segments { segments(lang) } else { Vec::new() }.into(),
         summary: summary.then(|| MeetingSummary { markdown: MARKDOWN.into(), ..Default::default() }),
         is_processing: processing,
         progress,

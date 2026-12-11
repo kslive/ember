@@ -63,7 +63,7 @@ UserDefaults keys keep their `ember.*` names in both flavors (the domain differs
 | `ember-audio` | T12 Audio | `Services/Audio/*`, `Core/Audio/*`, `Services/CallDetect/*` | AudioMixerTests, CallDetectTests |
 | `ember-asr` | T13 Whisper (`src/whisper/**`) + T13 Transcription (rest) | `Services/Transcription/*` (+ WhisperKit 0.14.1 pipeline, see `research/whisperkit-coreml-findings.md`), `Core/Models/GigaAMFiles` usage | TranscriptionLogicTests (service parts) |
 | `ember-mlx` | T14 LLM | mlx-c FFI + MLX 0.31.1 static (research/ml-stack.md §2.3) | — |
-| `ember-llm` | T14 LLM | mlx-swift-lm 3.31.4 subset (Qwen3, caches, sampling, generation), `Services/Summary/ModelIO` | — |
+| `ember-llm` | T14 LLM | mlx-swift-lm 3.31.4 subset (Qwen3, caches, sampling, generation), `Services/Summary/ModelIO`; Rust-port additions: Qwen3.5 (`qwen35.rs`, `gated_delta.rs`) and DeepSeek-V3/GigaChat (`deepseek_v3.rs`) ported from mlx-lm | — |
 | `ember-summary` | T15 Summary | `Services/Summary/{SummaryService,SummaryPrompts,DeepSeekClient,LiveLLM}`, `Core/Summary/LiveContext`, `App/LiveContextEngine` (UI-free part) | DeepSeekClientTests, LiveContextTests |
 | `ember-updater` | T16 Updater | `Services/Updater/*`, `Core/Update/*`, `Core/Logic/ReleaseNotes` | UpdateLogicTests, ReleaseNotesTests |
 | `ember-ui` | T10 UIEngine | SwiftUI-equivalent engine on AppKit/Core Animation (research/ui-framework.md §5, §8) | — |

@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use crate::animation::Animation;
 use crate::canvas::GraphicsContext;
 use crate::color::{Color, Paint};
@@ -61,6 +63,10 @@ const K_SCROLL: u64 = 0x5C;
 const K_IDBOX: u64 = 0x1D;
 const K_ROW: u64 = 0x20;
 const K_ANIM: u64 = 0xA4;
+/// `.branch(tag)`: conditional-content identity (mixed with the tag's hash).
+const K_BRANCH: u64 = 0xB7A1_0000_0000_0000;
+/// Per-`.animation`-slot record of the nodes it produced (count, then keys).
+const K_ANIM_NODES: u64 = 0x5107_0000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct EdgeSet {
@@ -161,13 +167,13 @@ pub(crate) struct LazyRow {
 }
 
 pub(crate) struct LazyRows {
-    rows: HashMap<u64, LazyRow>,
+    rows: FxHashMap<u64, LazyRow>,
     frame: u64,
 }
 
 impl Default for LazyRows {
     fn default() -> Self {
-        LazyRows { rows: HashMap::new(), frame: 1 }
+        LazyRows { rows: FxHashMap::default(), frame: 1 }
     }
 }
 
@@ -191,9 +197,11 @@ pub(crate) struct LayoutCx<'a> {
     pub global_offset: Point,
     pub prev_anim_values: &'a HashMap<u64, u64>,
     pub anim_values: HashMap<u64, u64>,
-    sizes: HashMap<SizeKey, Size>,
-    envs: HashMap<(usize, usize), Rc<Env>>,
-    built: HashMap<(u64, usize, usize, bool), View>,
+    /// See [`RNode::removal_anims`].
+    removal_anims: Vec<(u64, Animation)>,
+    sizes: FxHashMap<SizeKey, Size>,
+    envs: FxHashMap<(usize, usize), Rc<Env>>,
+    built: FxHashMap<(u64, usize, usize, bool), View>,
     keep: Vec<Rc<Env>>,
     lifecycle: Vec<(u64, Lifecycle)>,
     popovers: Vec<PopoverReq>,
@@ -221,9 +229,10 @@ impl<'a> LayoutCx<'a> {
             global_offset: Point::ZERO,
             prev_anim_values,
             anim_values: HashMap::new(),
-            sizes: HashMap::new(),
-            envs: HashMap::new(),
-            built: HashMap::new(),
+            removal_anims: Vec::new(),
+            sizes: FxHashMap::default(),
+            envs: FxHashMap::default(),
+            built: FxHashMap::default(),
             keep: Vec::new(),
             lifecycle: Vec::new(),
             popovers: Vec::new(),
@@ -245,9 +254,15 @@ impl<'a> LayoutCx<'a> {
                 r.used = frame;
                 let current = r.measured == frame && r.cross == cross;
                 if !fresh || current {
-                    // Estimate: the main-axis extent last measured; the cross axis as proposed.
+                    // Estimate: the main-axis extent last measured; the cross axis as measured
+                    // when the cross proposal is unchanged (a row narrower than the stack keeps
+                    // its own width and alignment), else as proposed.
                     let main = r.size.along(axis);
-                    let other = cp.along(axis.other()).unwrap_or(r.size.along(axis.other()));
+                    let other = if r.cross == cross {
+                        r.size.along(axis.other())
+                    } else {
+                        cp.along(axis.other()).unwrap_or(r.size.along(axis.other()))
+                    };
                     return if current { r.size } else { Size::from_axis(axis, main, other) };
                 }
             }
@@ -310,15 +325,20 @@ impl<'a> LayoutCx<'a> {
 
     fn button_body(&mut self, label: &View, key: u64, style: &Option<ButtonStyle>) -> View {
         let pressed = self.pressed == Some(key);
+        // Style identity: Plain 0, no style 1 (custom styles: the closure's address) — sizing
+        // passes ask without the style, and must not hand the undimmed label to placement.
         let k = (key, label.ptr(), style.as_ref().map(|s| match s {
             ButtonStyle::Plain => 0,
             ButtonStyle::Custom(f) => Rc::as_ptr(f) as *const () as usize,
-        }).unwrap_or(0), pressed);
+        }).unwrap_or(1), pressed);
         if let Some(b) = self.built.get(&k) {
             return b.clone();
         }
         let out = match style {
             Some(ButtonStyle::Custom(f)) => f(label.clone(), pressed),
+            // macOS `PlainButtonStyle`: the label is drawn at opacity 0.75 while pressed, switched
+            // instantly (measured: white 255 → 191, a red leaf over it → (239, 48, 48)).
+            Some(ButtonStyle::Plain) if pressed => crate::modifiers::ViewExt::opacity(label.clone(), 0.75),
             _ => label.clone(),
         };
         self.built.insert(k, out.clone());
@@ -469,6 +489,7 @@ impl<'a> LayoutCx<'a> {
                 self.size(c, key, &e, p)
             }
             Modifier::Id(id) => self.size(c, child_key(key, *id), env, p),
+            Modifier::Branch(tag) => self.size(c, child_key(key, K_BRANCH ^ *tag), env, p),
             Modifier::ButtonStyle(_) => self.size(c, key, env, p),
             _ => self.size(c, key, env, p),
         }
@@ -771,6 +792,7 @@ impl<'a> LayoutCx<'a> {
                     self.baseline(c, key, &e, s, first)
                 }
                 Modifier::Id(id) => self.baseline(c, child_key(key, *id), env, s, first),
+                Modifier::Branch(tag) => self.baseline(c, child_key(key, K_BRANCH ^ *tag), env, s, first),
                 Modifier::Background(..) | Modifier::Overlay(..) | Modifier::Mask(..) => self.baseline(c, key, env, s, first),
                 Modifier::FixedSize(..) | Modifier::LayoutPriority(_) | Modifier::Offset(..) => self.baseline(c, key, env, s, first),
                 _ => self.baseline(c, key, env, s, first),
@@ -933,6 +955,7 @@ impl<'a> LayoutCx<'a> {
                     self.spacing_of(c, key, &e)
                 }
                 Modifier::Id(id) => self.spacing_of(c, child_key(key, *id), env),
+                Modifier::Branch(tag) => self.spacing_of(c, child_key(key, K_BRANCH ^ *tag), env),
                 _ => self.spacing_of(c, key, env),
             },
             Node::EnvReader(_) | Node::Stateful(_) => {
@@ -976,6 +999,9 @@ impl<'a> LayoutCx<'a> {
         self.place(root, key, &env, Rect::from_origin_size(o, s), p, &ctx, &mut children);
         sort_z(&mut children);
         root_node.children = children;
+        if !self.removal_anims.is_empty() {
+            root_node.removal_anims = Some(Rc::new(std::mem::take(&mut self.removal_anims)));
+        }
         crate::render::distribute_shadows(&mut root_node);
         let frame = Frame { root: root_node, lifecycle: std::mem::take(&mut self.lifecycle), popovers: std::mem::take(&mut self.popovers), shortcuts: std::mem::take(&mut self.shortcuts), ideal_size: ideal };
         crate::text::end_layout_pass();
@@ -1044,7 +1070,7 @@ impl<'a> LayoutCx<'a> {
                         let (rr, cp) = rects[i];
                         if rr.offset(r.origin.x, r.origin.y).intersects(&win) {
                             let fresh = self.lazy_row_size(cv, *k, env, s.axis, cp, true);
-                            changed |= fresh.along(s.axis) != rr.size.along(s.axis);
+                            changed |= fresh != rr.size;
                         }
                     }
                     if changed {
@@ -1274,7 +1300,14 @@ impl<'a> LayoutCx<'a> {
             Modifier::LayoutPriority(_) | Modifier::IgnoresSafeArea | Modifier::AlignmentGuideH(..) | Modifier::AlignmentGuideV(..) | Modifier::Tag(_) => {
                 self.place(c, key, env, r, p, ctx, out)
             }
-            Modifier::Offset(x, y) => self.place(c, key, env, r.offset(*x, *y), p, ctx, out),
+            Modifier::Offset(x, y) => {
+                let start = out.len();
+                self.place(c, key, env, r.offset(*x, *y), p, ctx, out);
+                // The renderer tells offset moves (render effects) from layout moves.
+                for n in &mut out[start..] {
+                    n.offset = Point::new(n.offset.x + x, n.offset.y + y);
+                }
+            }
             Modifier::Position(x, y) => {
                 let cs = self.size(c, key, env, p);
                 let cr = Rect::new(r.origin.x + x - cs.width / 2.0, r.origin.y + y - cs.height / 2.0, cs.width, cs.height);
@@ -1348,10 +1381,33 @@ impl<'a> LayoutCx<'a> {
                 self.anim_values.insert(ak, *value);
                 let mut nc = ctx.clone();
                 nc.anim_slot = (key, idx);
-                if prev.is_some() && prev != Some(*value) {
+                let changed = prev.is_some() && prev != Some(*value);
+                if changed {
                     nc.anim = *a;
                 }
+                let start = out.len();
                 self.place(c, key, env, r, p, &nc, out);
+                // The keys of the top-level nodes this modifier produced persist with the values
+                // (slot `ak`, entries `K_ANIM_NODES + i`): when a later change drops one (content
+                // emptied — AppShell dialogs — or an overlay sibling gone — the toast), its removal
+                // still animates with `a`; its parent sits outside the modifier.
+                let prev_n = self.prev_anim_values.get(&child_key(ak, K_ANIM_NODES)).copied().unwrap_or(0);
+                if changed && let Some(a) = a {
+                    for i in 0..prev_n {
+                        if let Some(k) = self.prev_anim_values.get(&child_key(ak, K_ANIM_NODES + 1 + i))
+                            && !out[start..].iter().any(|n| n.key == *k)
+                        {
+                            self.removal_anims.push((*k, *a));
+                        }
+                    }
+                }
+                let produced = out.len() - start;
+                if produced > 0 || prev_n > 0 {
+                    self.anim_values.insert(child_key(ak, K_ANIM_NODES), produced as u64);
+                    for (i, n) in out[start..].iter().enumerate() {
+                        self.anim_values.insert(child_key(ak, K_ANIM_NODES + 1 + i as u64), n.key);
+                    }
+                }
             }
             Modifier::OnAppear(f) => {
                 self.lifecycle.push((key, Lifecycle::Appear(f.clone())));
@@ -1396,6 +1452,7 @@ impl<'a> LayoutCx<'a> {
                     n.ax_label = Some(l.clone());
                 }
             }
+            Modifier::Branch(tag) => self.place(c, child_key(key, K_BRANCH ^ *tag), env, r, p, ctx, out),
             Modifier::Id(id) => {
                 let k = child_key(key, *id);
                 // The container needs its own key: the content keeps `k` as its identity.
@@ -1435,8 +1492,9 @@ impl<'a> LayoutCx<'a> {
                     Modifier::CompositingGroup => n.group_opacity = true,
                     Modifier::Transition(t) => n.transition = Some(t.clone()),
                     Modifier::MatchedGeometry(id, ns) => {
-                        // Shared identity: the same layer moves between the two positions.
-                        n.matched = Some((ns.0, *id));
+                        // Shared identity: the same layer moves between the two positions; the
+                        // structural slot tells the reconciler when it moved to another view.
+                        n.matched = Some((ns.0, n.key));
                         n.key = child_key(ns.0 ^ 0x6d67_0000_0000, *id);
                     }
                     Modifier::Mask(mv, a) => {
@@ -1737,6 +1795,35 @@ mod tests {
     /// Chained `.animation(_, a).animation(_, b)` on one view: unchanged values never animate
     /// (each modifier keeps its own previous value), a changed one animates only its subtree.
     #[test]
+    fn branches_have_distinct_identities() {
+        crate::font::register_ember_fonts().unwrap();
+        let env = Rc::new(Env::new(ColorScheme::Dark));
+        let mut scopes = ScopeStore::default();
+        let prev = HashMap::new();
+        let mut keys = |tab: u8| {
+            let child = |w: f64| Rectangle::new().frame(FrameSpec::fixed(w, 10.0)).branch(tab);
+            let v = VStack::new(vec![child(10.0), child(20.0)]).into_view();
+            let cx = LayoutCx::new(&mut scopes, &prev, None, 2.0);
+            let (f, _) = cx.run(&v, env.clone(), Size::new(100.0, 100.0), None);
+            fn all(n: &RNode, out: &mut Vec<u64>) {
+                out.push(n.key);
+                for c in &n.children {
+                    all(c, out);
+                }
+            }
+            let mut out = Vec::new();
+            all(&f.root, &mut out);
+            out
+        };
+        let (a, a2, b) = (keys(0), keys(0), keys(1));
+        assert_eq!(a, a2, "the same branch keeps its identity");
+        let shared: Vec<_> = a.iter().filter(|k| b.contains(k)).collect();
+        // Only the root is shared (the stack is laid out without a node of its own): every node of
+        // the branch content differs.
+        assert_eq!(shared, vec![&0u64], "branch content shares no identity across branches");
+    }
+
+    #[test]
     fn chained_animation_modifiers_track_values_separately() {
         crate::font::register_ember_fonts().unwrap();
         fn any_anim(n: &RNode) -> bool {
@@ -1776,5 +1863,11 @@ mod tests {
         assert!(!any_anim(&frame(swap(false), &mut prev)));
         assert!(any_anim(&frame(swap(true), &mut prev)), "insertion under a changed value animates");
         assert!(!any_anim(&frame(swap(true), &mut prev)));
+        // Removal: the content is empty now; the removed node's key carries the animation.
+        let shown = frame(swap(true), &mut prev);
+        let removed = frame(swap(false), &mut prev);
+        let anims = removed.removal_anims.expect("removal under a changed value animates");
+        assert!(anims.iter().any(|(k, _)| shown.children.iter().any(|c| c.key == *k)), "keyed by the removed node");
+        assert!(frame(swap(false), &mut prev).removal_anims.is_none());
     }
 }

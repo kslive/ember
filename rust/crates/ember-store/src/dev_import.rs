@@ -294,7 +294,7 @@ fn import_secrets(roots: &Roots, report: &mut Report) -> Result<(), String> {
         std::fs::write(&tmp, secret_store::seal(&dst_key, &plain)).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &out).map_err(|e| e.to_string())?;
         std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
-        if *account == *secret_store::DEEPSEEK_ACCOUNT {
+        if *account == *ember_core::CloudProvider::DeepSeek.account() {
             report.secret_reencrypted = true;
         }
         report.log(format!("Secrets/{account}: re-encrypted with the dev salt"));

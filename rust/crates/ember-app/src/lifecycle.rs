@@ -26,7 +26,9 @@ pub struct AppContext {
 /// `EmberApp.init` + StateObject construction (specs/04 §3 steps 1-3). Call once on the main
 /// thread from `applicationWillFinishLaunching`/before the run loop starts; fonts are the UI's.
 ///
-/// Order: `CI_DISABLE_NETWORK_MONITOR=1`; `LocaleManager` (derives + persists `ember.language`);
+/// Order: `CI_DISABLE_NETWORK_MONITOR=1`; the one-time Ember 2.0 Chinese removal
+/// (`ember_core::chinese_removal`: `ember.language = zh` → `en`, untouched zh starter templates
+/// re-seeded); `LocaleManager` (derives + persists `ember.language`);
 /// `ThemeManager`; `SettingsStore`; `UpdaterService` (cold-launch check scheduled at +1.5 s);
 /// `TemplateStore` (reload = lazy built-in template seeding, folder watcher);
 /// `AppModel` (DB open + migrations, call detection, recordings purge, notification
@@ -39,6 +41,14 @@ pub fn launch(mtm: MainThreadMarker) -> AppContext {
 pub fn launch_with(mtm: MainThreadMarker, services: Services) -> AppContext {
     // SAFETY: called on the main thread before any service thread exists (Swift: setenv in init).
     unsafe { std::env::set_var("CI_DISABLE_NETWORK_MONITOR", "1") };
+    if let Some(out) = ember_core::chinese_removal::run()
+        && (out.ui_language_reset || !out.reseeded.is_empty() || !out.kept.is_empty())
+    {
+        ember_platform::log::Logger::new("migration").notice(&format!(
+            "Chinese removed: ui→en={} reseeded={:?} kept(user-edited)={:?}",
+            out.ui_language_reset, out.reseeded, out.kept
+        ));
+    }
     let locale = State::new(LocaleManager::new(None));
     let theme = State::new(ThemeManager::new());
     let mut settings_store = SettingsStore::new();

@@ -61,15 +61,6 @@ pub fn models_root() -> PathBuf {
     app_support().join("models")
 }
 
-/// WhisperKit `downloadBase`; WhisperKit appends `models/argmaxinc/whisperkit-coreml/<variant>`.
-pub fn whisper_download_base() -> PathBuf {
-    app_support()
-}
-
-pub fn whisper_variant_dir(variant: &str) -> PathBuf {
-    models_root().join("argmaxinc/whisperkit-coreml").join(variant)
-}
-
 pub fn gigaam_dir(variant: &str) -> PathBuf {
     models_root().join("gigaam").join(variant)
 }

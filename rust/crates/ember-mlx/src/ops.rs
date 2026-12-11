@@ -280,3 +280,124 @@ static SILU: crate::transforms::CompiledFn = crate::transforms::CompiledFn::new(
 fn silu_body(x: &Array) -> Result<Array> {
     multiply(x, &sigmoid(x)?)
 }
+
+// Ops used by the Qwen3.5 (Gated DeltaNet) and DeepSeek-V3 (MLA + MoE) models.
+
+pub fn sqrt(a: &Array) -> Result<Array> {
+    op!(mlx_sqrt(a.as_raw(), gpu()))
+}
+
+pub fn rsqrt(a: &Array) -> Result<Array> {
+    op!(mlx_rsqrt(a.as_raw(), gpu()))
+}
+
+pub fn square(a: &Array) -> Result<Array> {
+    op!(mlx_square(a.as_raw(), gpu()))
+}
+
+pub fn maximum(a: &Array, b: &Array) -> Result<Array> {
+    op!(mlx_maximum(a.as_raw(), b.as_raw(), gpu()))
+}
+
+pub fn floor_divide(a: &Array, b: &Array) -> Result<Array> {
+    op!(mlx_floor_divide(a.as_raw(), b.as_raw(), gpu()))
+}
+
+pub fn logaddexp(a: &Array, b: &Array) -> Result<Array> {
+    op!(mlx_logaddexp(a.as_raw(), b.as_raw(), gpu()))
+}
+
+/// MLXNN `softplus(x)` = `logAddExp(x, 0)`.
+pub fn softplus(a: &Array) -> Result<Array> {
+    logaddexp(a, &Array::scalar_f32_as(0.0, a.dtype())?)
+}
+
+pub fn sum_axis(a: &Array, axis: i32, keepdims: bool) -> Result<Array> {
+    op!(mlx_sum_axis(a.as_raw(), axis, keepdims, gpu()))
+}
+
+pub fn swapaxes(a: &Array, axis1: i32, axis2: i32) -> Result<Array> {
+    op!(mlx_swapaxes(a.as_raw(), axis1, axis2, gpu()))
+}
+
+pub fn repeat_axis(a: &Array, repeats: i32, axis: i32) -> Result<Array> {
+    op!(mlx_repeat_axis(a.as_raw(), repeats, axis, gpu()))
+}
+
+pub fn stack(arrays: &[&Array], axis: i32) -> Result<Array> {
+    let v = vec_of(arrays);
+    let r = op!(mlx_stack_axis(v, axis, gpu()));
+    unsafe { sys::mlx_vector_array_free(v) };
+    r
+}
+
+/// `split(a, indices:, axis:)` at the given split points.
+pub fn split_sections(a: &Array, indices: &[i32], axis: i32) -> Result<Vec<Array>> {
+    crate::ready()?;
+    let mut res = unsafe { sys::mlx_vector_array_new() };
+    let rc = unsafe { sys::mlx_split_sections(&mut res, a.as_raw(), indices.as_ptr(), indices.len(), axis, gpu()) };
+    let out = crate::check(rc, "mlx_split_sections").map(|_| vector_to_vec(res));
+    unsafe { sys::mlx_vector_array_free(res) };
+    out
+}
+
+pub(crate) fn vector_to_vec(v: sys::mlx_vector_array) -> Vec<Array> {
+    let n = unsafe { sys::mlx_vector_array_size(v) };
+    (0..n)
+        .map(|i| {
+            let mut a = unsafe { sys::mlx_array_new() };
+            unsafe { sys::mlx_vector_array_get(&mut a, v, i) };
+            Array::from_raw(a)
+        })
+        .collect()
+}
+
+/// `conv1d(x [N, L, Cin], w [Cout, K, Cin/groups], stride:, padding:, dilation:, groups:)`.
+pub fn conv1d(x: &Array, w: &Array, stride: i32, padding: i32, dilation: i32, groups: i32) -> Result<Array> {
+    op!(mlx_conv1d(x.as_raw(), w.as_raw(), stride, padding, dilation, groups, gpu()))
+}
+
+/// `gatherQuantizedMM(x, w, scales:, biases:, lhsIndices:, rhsIndices:, transpose:, groupSize:,
+/// bits:, mode:, sortedIndices:)` (MoE expert matmul).
+#[allow(clippy::too_many_arguments)]
+pub fn gather_qmm(
+    x: &Array,
+    w: &Array,
+    scales: &Array,
+    biases: Option<&Array>,
+    lhs_indices: Option<&Array>,
+    rhs_indices: Option<&Array>,
+    transpose: bool,
+    group_size: i32,
+    bits: i32,
+    mode: &str,
+    sorted_indices: bool,
+) -> Result<Array> {
+    let mode = CString::new(mode).unwrap();
+    op!(mlx_gather_qmm(
+        x.as_raw(),
+        w.as_raw(),
+        scales.as_raw(),
+        biases.map(|b| b.as_raw()).unwrap_or(Array::null_raw()),
+        lhs_indices.map(|b| b.as_raw()).unwrap_or(Array::null_raw()),
+        rhs_indices.map(|b| b.as_raw()).unwrap_or(Array::null_raw()),
+        transpose,
+        opt_int(Some(group_size)),
+        opt_int(Some(bits)),
+        mode.as_ptr(),
+        sorted_indices,
+        gpu()
+    ))
+}
+
+/// `gatherMM(a, b, lhsIndices:, rhsIndices:, sortedIndices:)` (unquantized MoE experts).
+pub fn gather_mm(a: &Array, b: &Array, lhs_indices: Option<&Array>, rhs_indices: Option<&Array>, sorted_indices: bool) -> Result<Array> {
+    op!(mlx_gather_mm(
+        a.as_raw(),
+        b.as_raw(),
+        lhs_indices.map(|b| b.as_raw()).unwrap_or(Array::null_raw()),
+        rhs_indices.map(|b| b.as_raw()).unwrap_or(Array::null_raw()),
+        sorted_indices,
+        gpu()
+    ))
+}

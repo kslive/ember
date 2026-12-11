@@ -10,25 +10,38 @@ use ember_audio::devices::{AudioDeviceMonitor, AudioDevices};
 use ember_core::models::ModelDownloadState;
 use ember_core::summary_templates::SummaryTemplate;
 use ember_core::toast::ToastTone;
+use ember_core::{CloudProvider, CloudRegion};
+use ember_platform::http::CancelToken;
 use ember_platform::{login_item, main_thread, workspace};
 use ember_store::{secret_store, TemplateStore};
+use ember_summary::{ClientError, CloudClient, CloudCredential};
 use ember_ui::appkit::{open_panel, OpenPanelOptions};
 
-use super::{CalendarAccess, DeviceOption, SettingsBackend, UpdaterPhase};
+use super::{CalendarAccess, CloudKeyError, DeviceOption, KeyCheckDone, SettingsBackend, UpdaterPhase};
 use crate::model::runtime::{run_blocking, spawn};
 use crate::model::{AppModel, UpdaterModel};
 
-/// `AudioDevicesModel`: device lists refreshed by the CoreAudio monitor.
+/// `AudioDevicesModel`: device lists refreshed by the CoreAudio monitor. Enumeration (and the
+/// CoreAudio HAL bootstrap of the first call, ~150 ms) runs on a worker thread; the lists are
+/// empty (the fields show the system default) until it lands.
+#[derive(Default)]
 struct DevicesModel {
     inputs: Vec<DeviceOption>,
     outputs: Vec<DeviceOption>,
-    _monitor: Option<AudioDeviceMonitor>,
+    monitor: Option<AudioDeviceMonitor>,
+    loading: bool,
 }
 
 fn options(v: Vec<ember_audio::devices::AudioDeviceInfo>) -> Vec<DeviceOption> {
     v.into_iter().map(|d| DeviceOption { uid: d.uid, name: d.name }).collect()
 }
-/// Per-process cache of "is there a DeepSeek key" (the secret store is only written from here).
+
+fn key_error(e: ClientError) -> CloudKeyError {
+    if e.is_auth() { CloudKeyError::Invalid } else { CloudKeyError::Unreachable }
+}
+
+/// Per-process cache of "is there a key" per cloud provider (the secret store is only written
+/// from here).
 #[derive(Clone)]
 enum KeyCache {
     Unloaded,
@@ -40,8 +53,8 @@ pub struct AppBackend {
     model: Rc<AppModel>,
     updater: Rc<UpdaterModel>,
     templates: Rc<TemplateStore>,
-    devices: Rc<RefCell<Option<DevicesModel>>>,
-    deepseek_key: Rc<RefCell<KeyCache>>,
+    devices: Rc<RefCell<DevicesModel>>,
+    cloud_keys: Rc<RefCell<HashMap<CloudProvider, KeyCache>>>,
     data_path: PathBuf,
 }
 
@@ -51,32 +64,46 @@ impl AppBackend {
             model,
             updater,
             templates,
-            devices: Rc::new(RefCell::new(None)),
-            deepseek_key: Rc::new(RefCell::new(KeyCache::Unloaded)),
+            devices: Rc::new(RefCell::new(DevicesModel::default())),
+            cloud_keys: Rc::new(RefCell::new(HashMap::new())),
             data_path: ember_platform::paths::app_support(),
         })
     }
 
-    /// Lazily starts the device monitor (first time the Recording tab renders).
+    /// Device lists for the Recording tab: the first call (and every change the monitor reports)
+    /// reloads them off the main thread; the monitor starts once the HAL is warm.
     fn with_devices<R>(&self, f: impl FnOnce(&DevicesModel) -> R) -> R {
-        if self.devices.borrow().is_none() {
-            let mut monitor = AudioDeviceMonitor::new();
-            monitor.set_on_change(Some(Arc::new(|| {
-                main_thread::run_on_main(|| DEVICES_DIRTY.with(|d| d.set(true)));
-                main_thread::run_on_main(ember_ui::invalidate);
-            })));
-            monitor.start();
-            *self.devices.borrow_mut() = Some(DevicesModel {
-                inputs: options(AudioDevices::inputs()),
-                outputs: options(AudioDevices::outputs()),
-                _monitor: Some(monitor),
+        let needs_load = {
+            let d = self.devices.borrow();
+            !d.loading && (d.monitor.is_none() || DEVICES_DIRTY.with(|x| x.get()))
+        };
+        if needs_load {
+            DEVICES_DIRTY.with(|x| x.set(false));
+            self.devices.borrow_mut().loading = true;
+            let devices = self.devices.clone();
+            spawn(async move {
+                let (inputs, outputs) =
+                    run_blocking("audio-devices", || (options(AudioDevices::inputs()), options(AudioDevices::outputs()))).await;
+                let mut d = devices.borrow_mut();
+                d.inputs = inputs;
+                d.outputs = outputs;
+                d.loading = false;
+                if d.monitor.is_none() {
+                    let mut monitor = AudioDeviceMonitor::new();
+                    monitor.set_on_change(Some(Arc::new(|| {
+                        main_thread::run_on_main(|| {
+                            DEVICES_DIRTY.with(|x| x.set(true));
+                            ember_ui::invalidate();
+                        })
+                    })));
+                    monitor.start();
+                    d.monitor = Some(monitor);
+                }
+                drop(d);
+                ember_ui::invalidate();
             });
-        } else if DEVICES_DIRTY.with(|d| d.replace(false))
-            && let Some(m) = self.devices.borrow_mut().as_mut() {
-                m.inputs = options(AudioDevices::inputs());
-                m.outputs = options(AudioDevices::outputs());
-            }
-        f(self.devices.borrow().as_ref().expect("devices model initialised above"))
+        }
+        f(&self.devices.borrow())
     }
 }
 
@@ -157,42 +184,61 @@ impl SettingsBackend for AppBackend {
     fn audio_outputs(&self) -> Vec<DeviceOption> {
         self.with_devices(|d| d.outputs.clone())
     }
-    fn deepseek_key(&self) -> Option<String> {
-        let state = self.deepseek_key.borrow().clone();
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String> {
+        let state = self.cloud_keys.borrow().get(&provider).cloned().unwrap_or(KeyCache::Unloaded);
         match state {
             KeyCache::Loaded(k) => k,
             KeyCache::Loading => None,
             KeyCache::Unloaded => {
-                *self.deepseek_key.borrow_mut() = KeyCache::Loading;
+                self.cloud_keys.borrow_mut().insert(provider, KeyCache::Loading);
                 // The cache update invalidates; the next render reads the loaded value.
-                self.load_deepseek_key(Box::new(|_| ember_ui::invalidate()));
+                self.load_cloud_key(provider, Box::new(|_| ember_ui::invalidate()));
                 None
             }
         }
     }
-    fn load_deepseek_key(&self, done: Box<dyn FnOnce(Option<String>)>) {
-        let cache = self.deepseek_key.clone();
+    fn load_cloud_key(&self, provider: CloudProvider, done: Box<dyn FnOnce(Option<String>)>) {
+        let cache = self.cloud_keys.clone();
         let platform = self.model.platform();
         spawn(async move {
-            let key = run_blocking("deepseek-key", move || platform.deepseek_key()).await;
-            *cache.borrow_mut() = KeyCache::Loaded(key.clone());
+            let key = run_blocking("cloud-key", move || platform.cloud_key(provider)).await;
+            cache.borrow_mut().insert(provider, KeyCache::Loaded(key.clone()));
             done(key);
         });
     }
-    fn set_deepseek_key(&self, key: &str) {
-        secret_store::set_deepseek_key(key);
-        *self.deepseek_key.borrow_mut() = KeyCache::Loaded(Some(key.to_string()));
+    fn set_cloud_key(&self, provider: CloudProvider, key: &str) {
+        secret_store::set_cloud_key(provider, key);
+        self.cloud_keys.borrow_mut().insert(provider, KeyCache::Loaded(Some(key.to_string())));
     }
-    fn delete_deepseek_key(&self) {
-        secret_store::delete_deepseek_key();
-        *self.deepseek_key.borrow_mut() = KeyCache::Loaded(None);
+    fn delete_cloud_key(&self, provider: CloudProvider) {
+        secret_store::delete_cloud_key(provider);
+        self.cloud_keys.borrow_mut().insert(provider, KeyCache::Loaded(None));
     }
-    fn list_deepseek_models(&self, key: String, done: Box<dyn FnOnce(Result<Vec<String>, ()>)>) {
+    fn check_cloud_key(
+        &self,
+        provider: CloudProvider,
+        key: String,
+        done: KeyCheckDone,
+    ) {
         spawn(async move {
-            let r = run_blocking("deepseek-models", move || {
-                ember_summary::DeepSeekClient::default()
-                    .list_models(&key, &ember_platform::http::CancelToken::new())
-                    .map_err(|_| ())
+            let r = run_blocking("cloud-key-check", move || {
+                CloudClient::default().validate_key(provider, &key, &CancelToken::new()).map_err(key_error)
+            })
+            .await;
+            done(r);
+        });
+    }
+    fn list_cloud_models(
+        &self,
+        provider: CloudProvider,
+        key: String,
+        region: CloudRegion,
+        done: Box<dyn FnOnce(Result<Vec<String>, CloudKeyError>)>,
+    ) {
+        spawn(async move {
+            let r = run_blocking("cloud-models", move || {
+                let cred = CloudCredential { provider, key, region };
+                CloudClient::default().list_models(&cred, &CancelToken::new()).map_err(key_error)
             })
             .await;
             done(r);
@@ -260,5 +306,9 @@ impl SettingsBackend for AppBackend {
         let _ = std::fs::create_dir_all(&self.data_path);
         let db = self.data_path.join("ember.sqlite");
         workspace::reveal(&[if db.exists() { db } else { self.data_path.clone() }]);
+    }
+    fn show_whats_new(&self) {
+        let updater = self.updater.clone();
+        ember_ui::with_animation(ember_ui::prelude::Animation::ease_in_out(0.25), || updater.show_whats_new());
     }
 }

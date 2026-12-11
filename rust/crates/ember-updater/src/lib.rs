@@ -9,7 +9,7 @@ pub mod service;
 
 pub use engine::UpdateEngine;
 pub use host::{SystemHost, UpdaterHost, resolving_symlinks_in_path};
-pub use logic::{UpdateChannel, UpdateError, UpdateLogic, UpdateProgress, UpdateRelease, UpdaterPhase};
+pub use logic::{UpdateChannel, UpdateError, UpdateLogic, UpdateProgress, UpdateRelease, UpdaterPhase, WhatsNewPlan};
 pub use release_notes::ReleaseNotes;
 pub use service::{EventSink, UpdaterEvent, UpdaterService, UpdaterTimings, WhatsNew, error_key, keys};
 

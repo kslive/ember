@@ -1,16 +1,21 @@
-//! Local LLM: Qwen3 on MLX, KV caches, sampling, generation, tokenizer + chat template, HF downloads.
+//! Local LLM on MLX (Qwen3, Qwen3.5, DeepSeek-V3/GigaChat), KV caches, sampling, generation,
+//! tokenizer + chat template, HF downloads.
 //!
 //! Port of the mlx-swift-lm 3.31.4 subset Ember 1.7.1 uses plus `Services/Summary/ModelIO.swift`.
 //! See `API.md` (contract for ember-summary) and `PORTING_NOTES.md`.
 
 pub mod config;
 mod container;
+pub mod deepseek_v3;
 pub mod evaluate;
+mod gated_delta;
 pub mod hub;
 pub mod kv_cache;
 pub mod memory;
 pub mod model;
+pub mod qwen35;
 pub mod sample;
+pub mod script_guard;
 pub mod text;
 pub mod think_stripper;
 pub mod tokenizer;
@@ -41,6 +46,9 @@ pub struct GenerateParameters {
     pub repetition_context_size: usize,
     pub prefill_step_size: usize,
     pub seed: Option<u64>,
+    /// Rust-port addition: mask every vocabulary entry that would emit CJK text
+    /// ([`script_guard`]); ember-summary sets it for every summary call and live pass.
+    pub suppress_cjk: bool,
 }
 
 impl Default for GenerateParameters {
@@ -59,6 +67,7 @@ impl Default for GenerateParameters {
             repetition_context_size: 20,
             prefill_step_size: 512,
             seed: None,
+            suppress_cjk: false,
         }
     }
 }

@@ -337,8 +337,52 @@ fn focus_only_in_key_window() {
     assert!(!app.isActive());
 }
 
+/// `ForEach::lazy` in a scrolled `LazyVStack`: only the rows near the visible window are built
+/// (content closure calls), re-renders build no more than that, and scrolling builds the rows
+/// that come into view.
+fn lazy_for_each_builds_visible_rows() {
+    let built = Rc::new(RefCell::new(std::collections::HashSet::<usize>::new()));
+    let calls = Rc::new(Cell::new(0usize));
+    let items: Rc<[usize]> = (0..2000).collect::<Vec<_>>().into();
+    let (b, c) = (built.clone(), calls.clone());
+    let host = Host::new(move || {
+        let (b, c) = (b.clone(), c.clone());
+        ScrollView::vertical(
+            LazyVStack::new(views![ForEach::lazy(items.clone(), |i: &usize| *i, move |i: &usize| {
+                b.borrow_mut().insert(*i);
+                c.set(c.get() + 1);
+                Text::new(format!("row {i}")).frame(FrameSpec::new().height(20.0))
+            })])
+            .spacing(0.0),
+        )
+        .into_view()
+    });
+    let w = TestWindow::new(&host, SIZE);
+    w.pump(0.1);
+    let first = built.borrow().len();
+    assert!((16..200).contains(&first), "rows near the window are built, not all 2000 ({first})");
+    assert!(shows(&host, "row 0") && !shows(&host, "row 1500"));
+    calls.set(0);
+    invalidate();
+    w.pump(0.05);
+    assert!(calls.get() <= first, "a re-render builds at most the window's rows ({} > {first})", calls.get());
+    // Scroll down 300 rows in 150-pt steps: the rows coming into view are built; the rest of the
+    // 2000 never are. (Rows above the window stay measured exactly, so a far jump measures the rows
+    // it skips; a step only adds the rows entering the window.)
+    let sv = host.ns_view().subviews().iter().find_map(|v| v.downcast::<objc2_app_kit::NSScrollView>().ok()).expect("scroll view");
+    let clip = sv.contentView();
+    for step in 1..=40 {
+        clip.scrollToPoint(NSPoint::new(0.0, step as f64 * 150.0));
+        sv.reflectScrolledClipView(&clip);
+        w.pump(0.01);
+    }
+    assert!(turn_until(Duration::from_millis(500), || built.borrow().contains(&310)), "rows scrolled into view are built");
+    assert!(shows(&host, "row 310"));
+    assert!(built.borrow().len() < 450, "scrolling builds only the rows it passes near ({})", built.borrow().len());
+}
+
 fn main() {
-    let cases: [(&str, fn()); 9] = [
+    let cases: [(&str, fn()); 10] = [
         ("set_from_timer", set_from_timer),
         ("set_from_background_thread", set_from_background_thread),
         ("set_from_mouse_action", set_from_mouse_action),
@@ -348,6 +392,7 @@ fn main() {
         ("no_implicit_animations", no_implicit_animations),
         ("stroked_overlay_passes_clicks", stroked_overlay_passes_clicks),
         ("focus_only_in_key_window", focus_only_in_key_window),
+        ("lazy_for_each_builds_visible_rows", lazy_for_each_builds_visible_rows),
     ];
     let filter: Option<String> = std::env::args().skip(1).find(|a| !a.starts_with('-'));
     let panics = contained_panics();

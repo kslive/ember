@@ -177,32 +177,26 @@ pub enum ModelDownloadState {
 pub struct OnboardingLogic;
 
 impl OnboardingLogic {
-    /// Language cards, in picker order.
-    pub const LANG_ORDER: [AppLanguage; 3] = [AppLanguage::Ru, AppLanguage::En, AppLanguage::Zh];
+    /// Language cards, in picker order (Ember 2.0: Russian and English only).
+    pub const LANG_ORDER: [AppLanguage; 2] = [AppLanguage::Ru, AppLanguage::En];
 
     /// Card title: the language's own name.
     pub fn title(lang: AppLanguage) -> &'static str {
         match lang {
             AppLanguage::En => "English",
             AppLanguage::Ru => "Русский",
-            AppLanguage::Zh => "中文",
         }
     }
 
     /// Card subtitle in the current UI language. When the card is the UI language itself,
     /// Russian shows its English name instead of repeating the title.
     pub fn subtitle(ui: AppLanguage, card: AppLanguage) -> &'static str {
-        use AppLanguage::{En, Ru, Zh};
+        use AppLanguage::{En, Ru};
         match (ui, card) {
             (Ru, Ru) => "Russian",
             (Ru, En) => "Английский",
-            (Ru, Zh) => "Китайский · упрощённый",
             (En, Ru) => "Russian",
             (En, En) => "English",
-            (En, Zh) => "Chinese · Simplified",
-            (Zh, Ru) => "俄语",
-            (Zh, En) => "英语",
-            (Zh, Zh) => "简体中文",
         }
     }
 
@@ -210,7 +204,6 @@ impl OnboardingLogic {
         match lang {
             AppLanguage::En => "🇬🇧",
             AppLanguage::Ru => "🇷🇺",
-            AppLanguage::Zh => "🇨🇳",
         }
     }
 
@@ -326,6 +319,10 @@ pub struct SummaryModelSpec {
     pub badge: Option<ModelBadge>,
     /// Localization key of a short note prepended to the card description.
     pub note_key: Option<&'static str>,
+    /// Pinned Hugging Face commit (Rust-port addition) for third-party repos: listing and files
+    /// are fetched at this sha and verified (size + LFS SHA-256), so a changed repo can't swap
+    /// the weights. `None` = `main` (mlx-community, as in Swift 1.7.1).
+    pub revision: Option<&'static str>,
 }
 
 /// A titled section of a model picker (onboarding + settings).
@@ -338,7 +335,11 @@ pub struct CatalogGroup<S: 'static> {
 pub struct SummaryCatalog;
 
 impl SummaryCatalog {
-    pub const DEFAULT_ID: &'static str = "qwen3:4b-2507";
+    /// Implicit model of a new install (Rust port: Qwen3.5 4B, carries the Recommended badge).
+    pub const DEFAULT_ID: &'static str = "qwen3.5:4b";
+    /// Swift 1.7.1's default: the implicit model of an already-onboarded install that never
+    /// stored a choice (see `SettingsStore::default_summary_model_id`).
+    pub const SWIFT_DEFAULT_ID: &'static str = "qwen3:4b-2507";
 
     /// Sorted by size and by RAM, ascending.
     pub const ALL: &'static [SummaryModelSpec] = &[
@@ -351,6 +352,7 @@ impl SummaryCatalog {
             ram_hint_gb: 8,
             badge: None,
             note_key: Some("model.dwq.desc"),
+            revision: None,
         },
         SummaryModelSpec {
             id: "qwen3:1.7b",
@@ -361,6 +363,20 @@ impl SummaryCatalog {
             ram_hint_gb: 8,
             badge: None,
             note_key: None,
+            revision: None,
+        },
+        // Rust-port additions (2026 generation, `qwen3_5` architecture). Sizes include the
+        // vision tower shipped in the conversion; it is never loaded into memory.
+        SummaryModelSpec {
+            id: "qwen3.5:2b",
+            repo_id: "mlx-community/Qwen3.5-2B-4bit",
+            display_name: "Qwen3.5 2B",
+            size_mb: 1750,
+            context_tokens: 40960,
+            ram_hint_gb: 8,
+            badge: None,
+            note_key: Some("model.qwen35.desc"),
+            revision: None,
         },
         SummaryModelSpec {
             id: "qwen3:4b-2507",
@@ -369,8 +385,9 @@ impl SummaryCatalog {
             size_mb: 2300,
             context_tokens: 40960,
             ram_hint_gb: 8,
-            badge: Some(ModelBadge::Recommended),
+            badge: None,
             note_key: Some("model.qwen2507.desc"),
+            revision: None,
         },
         SummaryModelSpec {
             id: "qwen3:4b",
@@ -381,6 +398,18 @@ impl SummaryCatalog {
             ram_hint_gb: 8,
             badge: None,
             note_key: None,
+            revision: None,
+        },
+        SummaryModelSpec {
+            id: "qwen3.5:4b",
+            repo_id: "mlx-community/Qwen3.5-4B-4bit",
+            display_name: "Qwen3.5 4B",
+            size_mb: 3060,
+            context_tokens: 40960,
+            ram_hint_gb: 8,
+            badge: Some(ModelBadge::Recommended),
+            note_key: Some("model.qwen35.desc"),
+            revision: None,
         },
         SummaryModelSpec {
             id: "qwen3:8b-dwq",
@@ -391,6 +420,7 @@ impl SummaryCatalog {
             ram_hint_gb: 16,
             badge: Some(ModelBadge::Balanced),
             note_key: Some("model.dwq.desc"),
+            revision: None,
         },
         SummaryModelSpec {
             id: "qwen3:8b",
@@ -401,16 +431,46 @@ impl SummaryCatalog {
             ram_hint_gb: 16,
             badge: None,
             note_key: None,
+            revision: None,
+        },
+        // Rust-port addition: Qwen3.5 9B (smoke-tested 2026-12-11: ~4.8 GB resident weights,
+        // ~6.5 GB MLX peak while summarizing) → 16 GB Macs only.
+        SummaryModelSpec {
+            id: "qwen3.5:9b",
+            repo_id: "mlx-community/Qwen3.5-9B-4bit",
+            display_name: "Qwen3.5 9B",
+            size_mb: 5980,
+            context_tokens: 40960,
+            ram_hint_gb: 16,
+            badge: None,
+            note_key: Some("model.qwen35_9b.desc"),
+            revision: None,
+        },
+        // Rust-port addition: Sber GigaChat 3.1 Lightning (`deepseek_v3`: MLA + MoE, 1.8B active).
+        // Third-party conversion → pinned to the commit evaluated on 2026-12-11.
+        SummaryModelSpec {
+            id: "gigachat3.1:10b-a1.8b",
+            repo_id: "Rocktalkai/GigaChat3.1-10B-A1.8B-MLX-4bit",
+            display_name: "GigaChat 3.1 Lightning",
+            size_mb: 6020,
+            context_tokens: 40960,
+            ram_hint_gb: 16,
+            badge: None,
+            note_key: Some("model.gigachat.desc"),
+            revision: Some("8b028531cd856d0b558c0c26d273dc298b4bc3a4"),
         },
     ];
 
-    /// Every model of `ALL` sits in exactly one group (by size class).
+    /// Every model of `ALL` sits in exactly one group: Swift 1.7.1's three Qwen3 size classes,
+    /// then the Rust port's newer families.
     pub fn groups() -> Vec<CatalogGroup<SummaryModelSpec>> {
         let by_prefix = |p: &str| Self::ALL.iter().filter(|m| m.id.starts_with(p)).collect::<Vec<_>>();
+        let next = Self::ALL.iter().filter(|m| !m.id.starts_with("qwen3:")).collect::<Vec<_>>();
         vec![
             CatalogGroup { title_key: "models.group.light", models: by_prefix("qwen3:1.7b") },
             CatalogGroup { title_key: "models.group.standard", models: by_prefix("qwen3:4b") },
             CatalogGroup { title_key: "models.group.max", models: by_prefix("qwen3:8b") },
+            CatalogGroup { title_key: "models.group.next", models: next },
         ]
     }
 
@@ -425,8 +485,6 @@ impl SummaryCatalog {
 /// Speech-to-text backend a transcription model runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TranscriptionEngine {
-    /// Whisper via WhisperKit (CoreML / ANE), multilingual.
-    WhisperKit,
     /// GigaAM v3 via sherpa-onnx, Russian only.
     GigaAM,
     /// Compact local recognition for English, Russian, and Ukrainian.
@@ -436,7 +494,7 @@ pub enum TranscriptionEngine {
 /// A downloadable speech-to-text model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TranscriptionModelSpec {
-    /// Persisted in settings; for WhisperKit it is also the model variant folder name.
+    /// Persisted in settings (`ember.whisperModel`) and used as the model folder name.
     pub id: &'static str,
     pub display_name: &'static str,
     /// Approximate download size; also the denominator of the download progress.
@@ -449,8 +507,10 @@ pub struct TranscriptionModelSpec {
 pub struct TranscriptionCatalog;
 
 impl TranscriptionCatalog {
-    pub const DEFAULT_ID: &'static str = "openai_whisper-large-v3_turbo";
+    /// Ember 2.0: TinyASR (en/ru/uk) — Whisper was dropped (PLAN.md §10).
+    pub const DEFAULT_ID: &'static str = Self::TINY_ASR_ID;
     pub const TINY_ASR_ID: &'static str = "tinyasr-en-ru-uk";
+    pub const GIGAAM_ID: &'static str = "gigaam-v3-rnnt";
 
     /// Sorted by size, ascending.
     pub const ALL: &'static [TranscriptionModelSpec] = &[
@@ -459,40 +519,16 @@ impl TranscriptionCatalog {
             display_name: "tinyasr",
             size_mb: 37,
             ram_hint_gb: 1,
-            badge: None,
+            badge: Some(ModelBadge::Recommended),
             engine: TranscriptionEngine::TinyASR,
         },
         TranscriptionModelSpec {
-            id: "gigaam-v3-rnnt",
+            id: Self::GIGAAM_ID,
             display_name: "GigaAM v3",
             size_mb: 230,
             ram_hint_gb: 1,
             badge: None,
             engine: TranscriptionEngine::GigaAM,
-        },
-        TranscriptionModelSpec {
-            id: "openai_whisper-small",
-            display_name: "Small",
-            size_mb: 480,
-            ram_hint_gb: 1,
-            badge: None,
-            engine: TranscriptionEngine::WhisperKit,
-        },
-        TranscriptionModelSpec {
-            id: "openai_whisper-medium",
-            display_name: "Medium",
-            size_mb: 1500,
-            ram_hint_gb: 2,
-            badge: None,
-            engine: TranscriptionEngine::WhisperKit,
-        },
-        TranscriptionModelSpec {
-            id: "openai_whisper-large-v3_turbo",
-            display_name: "Large V3 Turbo",
-            size_mb: 1600,
-            ram_hint_gb: 3,
-            badge: Some(ModelBadge::Recommended),
-            engine: TranscriptionEngine::WhisperKit,
         },
     ];
 
@@ -502,7 +538,6 @@ impl TranscriptionCatalog {
         vec![
             CatalogGroup { title_key: "models.group.compact", models: by_engine(TranscriptionEngine::TinyASR) },
             CatalogGroup { title_key: "models.group.russian", models: by_engine(TranscriptionEngine::GigaAM) },
-            CatalogGroup { title_key: "models.group.multilingual", models: by_engine(TranscriptionEngine::WhisperKit) },
         ]
     }
 
@@ -511,9 +546,9 @@ impl TranscriptionCatalog {
         Self::ALL.iter().find(|m| m.id == id)
     }
 
-    /// Unknown ids are treated as WhisperKit variants.
-    pub fn engine(id: &str) -> TranscriptionEngine {
-        Self::spec(id).map_or(TranscriptionEngine::WhisperKit, |s| s.engine)
+    /// Engine of a catalog model; `None` for ids outside the catalog (e.g. pre-2.0 Whisper ids).
+    pub fn engine(id: &str) -> Option<TranscriptionEngine> {
+        Self::spec(id).map(|s| s.engine)
     }
 }
 
@@ -542,36 +577,29 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn test_language_order_is_ru_en_zh() {
-        assert_eq!(OnboardingLogic::LANG_ORDER, [AppLanguage::Ru, AppLanguage::En, AppLanguage::Zh]);
+    fn test_language_order_is_ru_en() {
+        assert_eq!(OnboardingLogic::LANG_ORDER, [AppLanguage::Ru, AppLanguage::En]);
     }
 
     #[test]
     fn test_language_titles_are_endonyms() {
         assert_eq!(OnboardingLogic::title(AppLanguage::Ru), "Русский");
         assert_eq!(OnboardingLogic::title(AppLanguage::En), "English");
-        assert_eq!(OnboardingLogic::title(AppLanguage::Zh), "中文");
     }
 
     #[test]
     fn test_language_flags() {
         assert_eq!(OnboardingLogic::flag(AppLanguage::Ru), "🇷🇺");
         assert_eq!(OnboardingLogic::flag(AppLanguage::En), "🇬🇧");
-        assert_eq!(OnboardingLogic::flag(AppLanguage::Zh), "🇨🇳");
     }
 
     #[test]
-    fn test_language_subtitles_all_nine_combos() {
-        use AppLanguage::{En, Ru, Zh};
+    fn test_language_subtitles_all_four_combos() {
+        use AppLanguage::{En, Ru};
         assert_eq!(OnboardingLogic::subtitle(Ru, Ru), "Russian");
         assert_eq!(OnboardingLogic::subtitle(Ru, En), "Английский");
-        assert_eq!(OnboardingLogic::subtitle(Ru, Zh), "Китайский · упрощённый");
         assert_eq!(OnboardingLogic::subtitle(En, Ru), "Russian");
         assert_eq!(OnboardingLogic::subtitle(En, En), "English");
-        assert_eq!(OnboardingLogic::subtitle(En, Zh), "Chinese · Simplified");
-        assert_eq!(OnboardingLogic::subtitle(Zh, Ru), "俄语");
-        assert_eq!(OnboardingLogic::subtitle(Zh, En), "英语");
-        assert_eq!(OnboardingLogic::subtitle(Zh, Zh), "简体中文");
     }
 
     #[test]
@@ -585,12 +613,22 @@ mod tests {
 
     #[test]
     fn test_summary_catalog() {
-        assert_eq!(SummaryCatalog::DEFAULT_ID, "qwen3:4b-2507");
+        assert_eq!(SummaryCatalog::DEFAULT_ID, "qwen3.5:4b");
+        assert_eq!(SummaryCatalog::spec(SummaryCatalog::DEFAULT_ID).and_then(|m| m.badge), Some(ModelBadge::Recommended));
+        assert!(SummaryCatalog::spec(SummaryCatalog::SWIFT_DEFAULT_ID).is_some());
         assert!(SummaryCatalog::spec(SummaryCatalog::DEFAULT_ID).is_some());
         assert!(SummaryCatalog::spec("nope").is_none());
         for m in SummaryCatalog::ALL {
             assert!(!m.id.is_empty());
-            assert!(m.repo_id.starts_with("mlx-community/"));
+            // Swift 1.7.1's Qwen3 lineup is all mlx-community; GigaChat (Rust-port addition) has
+            // no mlx-community conversion and comes from its MLX converter's repo.
+            assert!(m.repo_id.starts_with("mlx-community/") || m.id.starts_with("gigachat"), "{}", m.repo_id);
+            assert_eq!(m.repo_id.split('/').count(), 2);
+            // Third-party repos must be pinned to a full commit sha.
+            if !m.repo_id.starts_with("mlx-community/") {
+                let rev = m.revision.unwrap_or_else(|| panic!("{} must pin a revision", m.repo_id));
+                assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "{rev}");
+            }
             assert!(m.size_mb > 0);
             assert!(m.ram_hint_gb > 0);
         }
@@ -622,11 +660,19 @@ mod tests {
 
     #[test]
     fn test_transcription_catalog() {
-        assert_eq!(TranscriptionCatalog::DEFAULT_ID, "openai_whisper-large-v3_turbo");
+        assert_eq!(TranscriptionCatalog::DEFAULT_ID, "tinyasr-en-ru-uk");
+        assert_eq!(
+            TranscriptionCatalog::ALL.iter().map(|m| m.id).collect::<Vec<_>>(),
+            ["tinyasr-en-ru-uk", "gigaam-v3-rnnt"]
+        );
+        assert_eq!(TranscriptionCatalog::spec(TranscriptionCatalog::DEFAULT_ID).and_then(|m| m.badge), Some(ModelBadge::Recommended));
+        assert_eq!(
+            TranscriptionCatalog::groups().iter().map(|g| g.title_key).collect::<Vec<_>>(),
+            ["models.group.compact", "models.group.russian"]
+        );
         assert!(TranscriptionCatalog::spec(TranscriptionCatalog::DEFAULT_ID).is_some());
         for m in TranscriptionCatalog::ALL {
             match m.engine {
-                TranscriptionEngine::WhisperKit => assert!(m.id.starts_with("openai_whisper-")),
                 TranscriptionEngine::GigaAM => assert!(m.id.starts_with("gigaam-")),
                 TranscriptionEngine::TinyASR => assert_eq!(m.id, "tinyasr-en-ru-uk"),
             }
@@ -643,10 +689,10 @@ mod tests {
     /// TranscriptionLogicTests.testCatalogEngineMapping (catalog part).
     #[test]
     fn test_catalog_engine_mapping() {
-        assert_eq!(TranscriptionCatalog::engine("gigaam-v3-rnnt"), TranscriptionEngine::GigaAM);
-        assert_eq!(TranscriptionCatalog::engine("openai_whisper-large-v3_turbo"), TranscriptionEngine::WhisperKit);
-        assert_eq!(TranscriptionCatalog::engine("unknown-id"), TranscriptionEngine::WhisperKit);
-        assert_eq!(TranscriptionCatalog::engine(TranscriptionCatalog::TINY_ASR_ID), TranscriptionEngine::TinyASR);
+        assert_eq!(TranscriptionCatalog::engine("gigaam-v3-rnnt"), Some(TranscriptionEngine::GigaAM));
+        assert_eq!(TranscriptionCatalog::engine("openai_whisper-large-v3_turbo"), None);
+        assert_eq!(TranscriptionCatalog::engine("unknown-id"), None);
+        assert_eq!(TranscriptionCatalog::engine(TranscriptionCatalog::TINY_ASR_ID), Some(TranscriptionEngine::TinyASR));
         assert_eq!(GigaAMFiles::NAMES.len(), 4);
     }
 
@@ -670,7 +716,9 @@ mod tests {
     #[test]
     fn test_catalogs() {
         assert!(SummaryCatalog::spec(SummaryCatalog::DEFAULT_ID).is_some());
-        assert_eq!(SummaryCatalog::ALL.len(), 6);
+        // 6 Swift 1.7.1 models + 4 Rust-port additions (Qwen3.5 2B/4B/9B, GigaChat 3.1).
+        assert_eq!(SummaryCatalog::ALL.len(), 10);
+        assert_eq!(SummaryCatalog::ALL.iter().filter(|m| m.id.starts_with("qwen3:")).count(), 6);
         assert!(SummaryCatalog::ALL.iter().any(|m| m.badge == Some(ModelBadge::Recommended)));
         assert!(TranscriptionCatalog::ALL.iter().any(|m| m.id == TranscriptionCatalog::DEFAULT_ID));
     }

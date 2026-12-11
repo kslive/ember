@@ -8,7 +8,10 @@
 use std::path::{Path, PathBuf};
 
 use ember_asr::{ModelLocations, TinyASRLiveStream, TranscriptionService, TranscriptionStatus, load_samples_16k, tinyasr};
-use ember_core::TranscriptSegment;
+use std::sync::Arc;
+
+use ember_asr::final_pass;
+use ember_core::{MemoryPrefs, PrefsBackend, SettingsStore, TranscriptSegment, TranscriptSource, TranscriptionEngine, prefs};
 
 fn lab() -> PathBuf {
     std::env::var_os("EMBER_ASR_LAB").map(PathBuf::from).unwrap_or_else(|| "/Users/kslff/ember-rs-lab/Transcription".into())
@@ -111,19 +114,50 @@ fn gigaam_service_golden() {
     let mut out = String::new();
     for wav in ["ru16.wav", "en16.wav", "long_ru.wav", "ru22.wav"] {
         let samples = load_samples_16k(&audio(wav));
-        let segs = service.transcribe_samples(&samples, "m", Some("ru"), false, true);
+        let segs = service.transcribe_samples(&samples, "m", true);
         out += &format!("# {wav}\n{}", render(&segs));
     }
     // Mixed-file path goes through the same loader.
-    let via_url = service.transcribe_url(&audio("ru16.wav"), "m", Some("ru"), false);
-    assert_eq!(render(&via_url), render(&service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", None, false, false)));
+    let via_url = service.transcribe_url(&audio("ru16.wav"), "m");
+    assert_eq!(render(&via_url), render(&service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", false)));
     // Abort is honored only by interruptible calls.
     service.request_abort();
-    assert!(service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", None, false, true).is_empty());
-    assert!(!service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", None, false, false).is_empty());
+    assert!(service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", true).is_empty());
+    assert!(!service.transcribe_samples(&load_samples_16k(&audio("ru16.wav")), "m", false).is_empty());
     service.clear_abort();
     assert!(!TranscriptionService::has_in_flight_work());
     service.unload();
     assert_eq!(service.status(), TranscriptionStatus::Idle);
     golden("gigaam", &out);
+}
+
+/// 2.0 pipeline on TinyASR: load through the service (rooted lab locations), final per-channel
+/// passes (beam 4, interruptible) with the language from `ember.tinyASRLanguage`, file fallback.
+#[test]
+fn tinyasr_service_final_pass() {
+    if tiny_dir().is_none() {
+        return;
+    }
+    let p = Arc::new(MemoryPrefs::new());
+    p.set_string(SettingsStore::WHISPER_KEY, "tinyasr-en-ru-uk");
+    p.set_string(SettingsStore::TINY_ASR_LANGUAGE_KEY, "ru");
+    prefs::with_backend(p, |_| {
+        let service = TranscriptionService::with_locations(ModelLocations::rooted(lab().join("appsupport")));
+        service.ensure_loaded("tinyasr-en-ru-uk");
+        assert_eq!(service.status(), TranscriptionStatus::Ready);
+        service.clear_abort();
+        let ru = load_samples_16k(&audio("ru16.wav"));
+        let mic = final_pass::transcribe_channel(&service, &ru, "m", TranscriptSource::Mic, TranscriptionEngine::TinyASR);
+        let sys = final_pass::transcribe_channel(&service, &[], "m", TranscriptSource::System, TranscriptionEngine::TinyASR);
+        assert!(sys.is_empty());
+        assert!(mic.iter().all(|s| s.source == TranscriptSource::Mic));
+        let choice = final_pass::choose_final(TranscriptionEngine::TinyASR, Vec::new(), &mic, &sys);
+        assert_eq!(choice.final_source, "repass");
+        let golden_file = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/tinyasr_file.txt")).unwrap();
+        let first = golden_file.lines().nth(1).unwrap();
+        assert_eq!(render(&choice.segments).lines().next().unwrap(), first);
+        assert!(!service.transcribe_url(&audio("ru16.m4a"), "m").is_empty());
+        service.unload();
+        assert_eq!(service.status(), TranscriptionStatus::Idle);
+    });
 }

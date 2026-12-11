@@ -155,7 +155,7 @@ struct Scenario {
         }
     }
 
-    func capture(to url: URL) {
+    func snapshot() -> CGImage {
         let r = s.roi
         let w = Int((r.width * scale).rounded()), h = Int((r.height * scale).rounded())
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -166,7 +166,11 @@ struct Scenario {
         ctx.scaleBy(x: 1, y: -1)
         // Flipped hosting view: layer y grows downwards like the ROI.
         (host.layer!.presentation() ?? host.layer!).render(in: ctx)
-        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        return ctx.makeImage()!
+    }
+
+    func write(_ img: CGImage, to url: URL) {
+        let rep = NSBitmapImageRep(cgImage: img)
         try! rep.representation(using: .png, properties: [:])!.write(to: url)
     }
 
@@ -178,31 +182,39 @@ struct Scenario {
             perform(k)
             RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         }
-        capture(to: dir.appendingPathComponent("pre.png"))
+        write(snapshot(), to: dir.appendingPathComponent("pre.png"))
         var pending = s.steps.sorted { $0.at < $1.at }
         let t0 = CACurrentMediaTime()
-        var frames: [[String: Any]] = []
-        var n = 0
+        // Frames stay in memory until the run ends: encoding a PNG inside the loop (a full window is
+        // tens of ms) skipped 60 Hz boundaries and left 35–200 ms gaps in the sampled curve.
+        var frames: [(Double, CGImage)] = []
         while true {
             let now = CACurrentMediaTime() - t0
             while let st = pending.first, st.at <= now + 1e-4 {
                 perform(st.kind)
                 pending.removeFirst()
             }
-            // Next 60 Hz boundary.
-            let next = (floor(now * 60) + 1) / 60
+            // Next 60 Hz boundary, at least 12 ms away: SwiftUI advances its own animations on its
+            // display-link tick, so after a slow snapshot (a full window takes 60–100 ms) a short
+            // run-loop slice would capture the state of the tick before the snapshot — stale by up
+            // to the snapshot's duration — under a fresh timestamp.
+            var next = (floor(now * 60) + 1) / 60
+            if next - now < 0.012 { next += 1.0 / 60 }
             if next > s.duration { break }
             RunLoop.main.run(until: Date().addingTimeInterval(max(0, next - (CACurrentMediaTime() - t0))))
             let t = CACurrentMediaTime() - t0
+            frames.append((t, snapshot()))
+        }
+        var meta_frames: [[String: Any]] = []
+        for (n, (t, img)) in frames.enumerated() {
             let file = String(format: "f%03d.png", n)
-            capture(to: dir.appendingPathComponent(file))
-            frames.append(["t": t, "file": file])
-            n += 1
+            write(img, to: dir.appendingPathComponent(file))
+            meta_frames.append(["t": t, "file": file])
         }
         let meta: [String: Any] = [
             "name": s.name, "roi": [s.roi.minX, s.roi.minY, s.roi.width, s.roi.height], "scale": Double(scale),
             "size": [Double(s.width), Double(s.height)],
-            "steps": s.steps.map { ["at": $0.at, "what": $0.label] }, "frames": frames,
+            "steps": s.steps.map { ["at": $0.at, "what": $0.label] }, "frames": meta_frames,
         ]
         let data = try! JSONSerialization.data(withJSONObject: meta, options: [.prettyPrinted, .sortedKeys])
         try! data.write(to: dir.appendingPathComponent("frames.json"))

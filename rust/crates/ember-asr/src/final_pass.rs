@@ -11,14 +11,13 @@ use crate::live::{SILENCE_PEAK, leading_silence, peak};
 use crate::service::{TranscriptionService, TranscriptionStatus};
 
 /// Transcribes one capture channel and tags its source (`transcribeChannel`, `:918-939`).
-/// Whisper/GigaAM trim leading silence (peak gate 0.02, 1600-sample lead-in) and shift the result
+/// GigaAM trims leading silence (peak gate 0.02, 1600-sample lead-in) and shift the result
 /// back onto the capture clock; TinyASR gets the full track. Always interruptible.
 pub fn transcribe_channel(
     service: &TranscriptionService,
     samples: &[f32],
     meeting_id: &str,
     source: TranscriptSource,
-    language: &str,
     engine: TranscriptionEngine,
 ) -> Vec<TranscriptSegment> {
     if samples.is_empty() {
@@ -39,7 +38,7 @@ pub fn transcribe_channel(
         peak(samples)
     ));
     service
-        .transcribe_samples(&samples[lead..], meeting_id, Some(language), false, true)
+        .transcribe_samples(&samples[lead..], meeting_id, true)
         .into_iter()
         .map(|mut s| {
             s.start_seconds += base;
@@ -57,15 +56,15 @@ pub fn transcribe_channels(
     mic_samples: &[f32],
     system_samples: &[f32],
     meeting_id: &str,
-    language: &str,
 ) -> (Vec<TranscriptSegment>, Vec<TranscriptSegment>) {
     let model_id = SettingsStore::current_whisper_model_id();
-    let engine = TranscriptionCatalog::engine(&model_id);
     service.ensure_loaded(&model_id);
+    // `currentWhisperModelId()` only yields catalog ids.
+    let Some(engine) = TranscriptionCatalog::engine(&model_id) else { return (Vec::new(), Vec::new()) };
     service.clear_abort();
     std::thread::scope(|scope| {
-        let mic = scope.spawn(|| transcribe_channel(service, mic_samples, meeting_id, TranscriptSource::Mic, language, engine));
-        let sys = transcribe_channel(service, system_samples, meeting_id, TranscriptSource::System, language, engine);
+        let mic = scope.spawn(|| transcribe_channel(service, mic_samples, meeting_id, TranscriptSource::Mic, engine));
+        let sys = transcribe_channel(service, system_samples, meeting_id, TranscriptSource::System, engine);
         (mic.join().unwrap_or_default(), sys)
     })
 }
@@ -139,7 +138,7 @@ mod tests {
         assert_eq!(c.final_source, "live");
         assert_eq!(c.segments, live);
         let long = vec![seg("гораздо более длинный текст повторного прохода", 0.0, 3.0, TranscriptSource::Mic)];
-        let c = choose_final(TranscriptionEngine::WhisperKit, live, &long, &[]);
+        let c = choose_final(TranscriptionEngine::GigaAM, live, &long, &[]);
         assert_eq!(c.final_source, "repass");
     }
 

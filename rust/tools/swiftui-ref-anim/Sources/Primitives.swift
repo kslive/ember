@@ -40,16 +40,19 @@ struct PrimText: View {
 /// `.animation(_:value:)` attached OUTSIDE an if/else (AppShell dialogs) + a size change under `.animation`.
 struct PrimConditional: View {
     @ObservedObject var m: Flag
+    /// A @ViewBuilder conditional (like AppShell `dialogs`), not a `Group` (which would hand the
+    /// modifiers to the inserted child).
+    @ViewBuilder private var box: some View {
+        if m.on {
+            RoundedRectangle(cornerRadius: 6).fill(Color(red: 1, green: 0.5, blue: 0)).frame(width: 60, height: 40)
+                .transition(.opacity.combined(with: .scale(scale: 0.5)))
+        }
+    }
     var body: some View {
         HStack(spacing: 20) {
-            Group {
-                if m.on {
-                    RoundedRectangle(cornerRadius: 6).fill(Color(red: 1, green: 0.5, blue: 0)).frame(width: 60, height: 40)
-                        .transition(.opacity.combined(with: .scale(scale: 0.5)))
-                }
-            }
-            .frame(width: 60, height: 40)
-            .animation(.easeInOut(duration: 0.3), value: m.on)
+            box
+                .frame(width: 60, height: 40)
+                .animation(.easeInOut(duration: 0.3), value: m.on)
             ForEach(0 ..< 3, id: \.self) { i in
                 Capsule().fill(i == (m.on ? 1 : 0) ? Color(red: 1, green: 0.5, blue: 0) : Color(white: 0.5))
                     .frame(width: i == (m.on ? 1 : 0) ? 30 : 8, height: 8)

@@ -23,6 +23,7 @@ pub struct GenerateParameters {
     pub repetition_context_size: usize,   // 20
     pub prefill_step_size: usize,         // 512
     pub seed: Option<u64>,                // None = unseeded (MLX global RNG)
+    pub suppress_cjk: bool,               // false; Rust-port: -inf logit mask on CJK-emitting ids (script_guard)
 }
 impl Default for GenerateParameters { /* the mlx-swift-lm defaults above */ }
 
@@ -54,6 +55,9 @@ impl ModelContext {
         -> Result<Vec<u32>, LlmError>;
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, LlmError>;
     pub fn decode(&self, ids: &[u32]) -> String;
+    /// [vocab] f32 additive mask (-inf at `tokenizer.cjk_token_ids()`), built once per loaded model;
+    /// `generate` applies it after the repetition processor when `params.suppress_cjk`.
+    pub fn cjk_mask(&mut self) -> Result<&ember_mlx::Array, LlmError>;
     /// model.newCache(parameters:) -> one KVCacheSimple per layer.
     pub fn new_cache(&self, params: &GenerateParameters) -> PromptCache;
     /// MLXLMCommon.generate(input:cache:parameters:context:) + Ember's chunk loop.
@@ -98,11 +102,22 @@ pub mod memory {
 
 // ---- downloads (ModelIO.swift HubFetch) + presence ----
 pub mod hub {
-    /// GET https://huggingface.co/api/models/<repo>?blobs=true, skip ".*"/"readme*", skip equal-size,
-    /// sequential downloads of resolve/main/<file>, atomic replace. Checks `cancel` between files.
-    pub fn download(repo_id: &str, dir: &Path, cancel: &ember_platform::http::CancelToken) -> Result<(), LlmError>;
+    /// GET https://huggingface.co/api/models/<repo>[/revision/<sha>]?blobs=true, skip ".*"/"readme*",
+    /// skip equal-size, sequential downloads of resolve/<sha|main>/<file>, atomic replace. Checks
+    /// `cancel` between files. Rust-port: a pinned `revision` must match the listing's `sha`; every
+    /// transferred file is verified (listed size; LFS SHA-256) before it enters `dir`.
+    pub fn download(repo_id: &str, revision: Option<&str>, dir: &Path, cancel: &CancelToken,
+        in_flight: &(dyn Fn(u64) + Sync)) -> Result<(), LlmError>;
+    pub fn download_from(endpoint: &str, /* same args */) -> Result<(), LlmError>; // mock servers
     /// config.json + any *.safetensors at top level (SummaryService.swift:43-47).
     pub fn is_downloaded(dir: &Path) -> bool;
+}
+
+// ---- script guard (Rust-port addition) ----
+pub mod script_guard {
+    pub fn is_cjk(cp: u32) -> bool;                    // Han, kana, Hangul, CJK punct., fullwidth forms
+    pub fn bytes_contain_cjk(bytes: &[u8]) -> bool;    // also an incomplete trailing CJK-only UTF-8 prefix
+    pub fn cjk_token_ids(t: &tokenizers::Tokenizer) -> Vec<u32>; // cached by EmberTokenizer::cjk_token_ids
 }
 
 #[derive(Debug, thiserror::Error)]

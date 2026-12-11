@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use ember_updater::engine::{self, sha256_hex_of_file, spawn_swap_helper, swap_script};
-use ember_updater::{UpdateEngine, UpdaterEvent, UpdaterHost, UpdaterPhase, UpdaterService, UpdaterTimings, keys};
+use ember_updater::{UpdateEngine, UpdaterEvent, UpdaterHost, UpdaterPhase, UpdaterService, UpdaterTimings, WhatsNew, keys};
 
 // ---------- fake feed ----------
 
@@ -58,12 +58,32 @@ fn serve() -> (String, Routes) {
 
 // ---------- sandbox ----------
 
+/// Sandboxes live in the system temp dir, which Spotlight does not index: fake `Ember.app`
+/// bundles under the cargo target dir were indexed and registered with LaunchServices,
+/// flooding Spotlight with "Ember" apps. Sandboxes left behind by finished test processes
+/// are swept on the next run.
 fn sandbox(name: &str) -> PathBuf {
-    let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("updater-e2e-{name}-{}", std::process::id()));
+    let tmp = std::env::temp_dir();
+    sweep_dead_sandboxes(&tmp);
+    let d = tmp.join(format!("updater-e2e-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     // canonical (no /private strip) so assertions compare equal to resolved paths
     PathBuf::from(ember_updater::resolving_symlinks_in_path(&d.to_string_lossy()))
+}
+
+fn sweep_dead_sandboxes(tmp: &Path) {
+    let Ok(entries) = std::fs::read_dir(tmp) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix("updater-e2e-") else { continue };
+        let Some(pid) = rest.rsplit('-').next().and_then(|p| p.parse::<i32>().ok()) else { continue };
+        // SAFETY: kill with signal 0 only probes whether the process exists.
+        let alive = pid == std::process::id() as i32 || unsafe { libc::kill(pid, 0) } == 0;
+        if !alive {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
 }
 
 fn make_app(dir: &Path, version: &str) -> PathBuf {
@@ -426,6 +446,51 @@ fn whats_new_after_update_and_dismiss() {
     let svc404 = UpdaterService::new(host404.clone(), engine, UpdaterTimings::default(), Arc::new(|_| {}));
     assert!(wait_until(Duration::from_secs(10), || host404.string(keys::LAST_ANNOUNCED).as_deref() == Some("1.8.1")));
     assert!(svc404.whats_new().is_none());
+}
+
+/// The 2.0 showcase: built in (no release body needed), shown once to 1.x users, never on a
+/// fresh install, re-shown only if the app quit before it was dismissed.
+#[test]
+fn showcase_once_after_1x_to_2_0_never_on_fresh_install() {
+    let dir = sandbox("showcase");
+    let (base, routes) = serve();
+    // no release body for v2.0.0 (404): the showcase must not depend on it
+    routes.lock().unwrap().insert("/repos/kslive/ember/releases?per_page=20".into(), (200, b"[]".to_vec()));
+    let bundle = make_app(&dir, "2.0.0");
+    let engine = UpdateEngine::with_feed(format!("{base}/repos/kslive/ember/releases?per_page=20"), dir.join("st"));
+    let launch = |host: &Arc<TestHost>| UpdaterService::new(host.clone(), engine.clone(), UpdaterTimings::default(), Arc::new(|_| {}));
+    let settle = || std::thread::sleep(Duration::from_millis(400));
+
+    // 1.7.1 → 2.0.0
+    let updated = TestHost::new(&bundle, "2.0.0", 0, Path::new("/usr/bin/false"));
+    updated.set_bool(keys::ONBOARDED, true);
+    updated.set_string(keys::LAST_ANNOUNCED, "1.7.1");
+    let svc = launch(&updated);
+    assert!(wait_until(Duration::from_secs(10), || svc.whats_new().is_some()));
+    assert_eq!(svc.whats_new().unwrap(), WhatsNew { version: "2.0.0".into(), body: String::new(), showcase: true });
+    // quit without dismissing → shown again on the next launch
+    drop(svc);
+    let svc = launch(&updated);
+    assert!(wait_until(Duration::from_secs(10), || svc.whats_new().is_some_and(|w| w.showcase)));
+    svc.dismiss_whats_new();
+    assert!(svc.whats_new().is_none());
+    assert_eq!(updated.string(keys::LAST_ANNOUNCED).as_deref(), Some("2.0.0"));
+    // second launch after dismissing: nothing
+    let svc = launch(&updated);
+    settle();
+    assert!(svc.whats_new().is_none());
+    assert_eq!(updated.string(keys::LAST_ANNOUNCED).as_deref(), Some("2.0.0"));
+
+    // fresh install of 2.0.0: onboarding instead, the version is recorded as announced
+    let fresh = TestHost::new(&bundle, "2.0.0", 0, Path::new("/usr/bin/false"));
+    let svc = launch(&fresh);
+    assert!(wait_until(Duration::from_secs(10), || fresh.string(keys::LAST_ANNOUNCED).as_deref() == Some("2.0.0")));
+    assert!(svc.whats_new().is_none());
+    // onboarding finished, next launch: still nothing
+    fresh.set_bool(keys::ONBOARDED, true);
+    let svc = launch(&fresh);
+    settle();
+    assert!(svc.whats_new().is_none());
 }
 
 // ---------- helper script: rollback + selfHeal ----------

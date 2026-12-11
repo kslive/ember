@@ -15,7 +15,7 @@ pub fn flavor() -> Flavor;  pub fn identity() -> &'static Identity;
 
 ## paths (NSFileManager; prod == ModelPaths.swift)
 `app_support()` (created on access), `caches()`, `rec_dir()`, `legacy_recordings_dir()`, `db_path()`,
-`secrets_dir()`, `templates_dir()`, `models_root()`, `whisper_download_base()`, `whisper_variant_dir(v)`,
+`secrets_dir()`, `templates_dir()`, `models_root()`,
 `gigaam_dir(v)`, `tinyasr_dir(v)`, `mlx_models_root()`, `mlx_model_dir(repo)`, `pending_update_dir()`,
 `live_log()`, `default_export_dir()`, `dir_size(&Path) -> u64`. (Not created unless noted.)
 Other flavor, read-only, never created: `app_support_of(&Identity)`, `caches_of(&Identity)`,
@@ -131,6 +131,6 @@ kqueue EVFILT_VNODE NOTE_WRITE on the directory (entries added/removed/renamed, 
 each event re-arms the debounce (Swift uses 0.3 s); `None` if the dir can't be opened.
 
 ## format (Format.swift; NSDateFormatter output)
-`timecode(f64)`, `duration(f64, lang_raw: "en"|"ru"|"zh")`, `clock(SystemTime, bcp47)`,
+`timecode(f64)`, `duration(f64, lang_raw: "en"|"ru")` (anything else English), `clock(SystemTime, bcp47)`,
 `date(SystemTime, pattern, bcp47)`, `date_current_locale(SystemTime, pattern)` (DateFormatter() w/o locale),
 `DateGroup { Today, Yesterday, Day(SystemTime /*startOfDay*/) }` + `DateGroup::of(SystemTime)`.

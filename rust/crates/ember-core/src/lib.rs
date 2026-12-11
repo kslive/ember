@@ -7,6 +7,8 @@ mod generated {
     pub(crate) mod strings;
 }
 
+pub mod chinese_removal;
+pub mod cloud;
 pub mod export;
 pub mod grounding;
 pub mod localization;
@@ -22,6 +24,7 @@ pub mod toast;
 #[cfg(test)]
 mod test_support;
 
+pub use cloud::{CloudProvider, CloudRegion, SummaryEngine};
 pub use export::SummaryExport;
 pub use grounding::SummaryGrounding;
 pub use localization::{AppLanguage, LocaleManager, LocalizedStrings};

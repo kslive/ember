@@ -309,32 +309,9 @@ fn test_merge_same_source_repeats_survive() {
 }
 
 #[test]
-fn test_merge_chinese_bleed_dropped() {
-    let sys = [sseg(
-        "微软今天发布了全新的人工智能产品这是一个重要的里程碑对整个行业影响深远未来还会有更多创新",
-        4.0,
-        28.0,
-        TranscriptSource::System,
-    )];
-    let exact = [sseg("这是一个重要的里程碑对整个行业影响深远", 20.0, 26.0, TranscriptSource::Mic)];
-    assert_eq!(TranscriptMerge::merge(&exact, &sys).len(), 1);
-    let variant = [sseg("这是一个重要的里程碑对整个行业影响生远", 20.0, 26.0, TranscriptSource::Mic)];
-    assert_eq!(TranscriptMerge::merge(&variant, &sys).len(), 1);
-}
-
-#[test]
-fn test_merge_chinese_distinct_speech_kept() {
-    let sys = [sseg("微软今天发布了全新的人工智能产品这是一个重要的里程碑", 4.0, 28.0, TranscriptSource::System)];
-    let mic = [sseg("我觉得我们应该先讨论预算问题", 20.0, 26.0, TranscriptSource::Mic)];
-    assert_eq!(TranscriptMerge::merge(&mic, &sys).len(), 2);
-}
-
-#[test]
-fn test_tokenize_ordered_cjk_bigrams() {
-    assert_eq!(TranscriptMerge::tokenize_ordered("微软发布"), strings(&["微软", "软发", "发布"]));
-    assert_eq!(TranscriptMerge::tokenize_ordered("好"), strings(&["好"]));
-    assert_eq!(TranscriptMerge::tokenize_ordered("买了iPhone很开心"), strings(&["买了", "iphone", "很开", "开心"]));
+fn test_tokenize_ordered_splits_on_non_alphanumerics() {
     assert_eq!(TranscriptMerge::tokenize_ordered("привет mir"), strings(&["привет", "mir"]));
+    assert_eq!(TranscriptMerge::tokenize_ordered("Купил iPhone, 2.28!"), strings(&["купил", "iphone", "2", "28"]));
 }
 
 #[test]
@@ -364,6 +341,203 @@ fn test_merge_mic_only_speech_survives_loud_system() {
     let merged = TranscriptMerge::merge(&mic, &sys);
     assert_eq!(merged.len(), 3);
     assert_eq!(merged.iter().filter(|s| s.source == TranscriptSource::Mic).count(), 1);
+}
+
+// MARK: Rust-only bleed tiers (PLAN.md §10)
+
+fn mic(text: &str, start: f64, end: f64) -> TranscriptSegment {
+    sseg(text, start, end, TranscriptSource::Mic)
+}
+
+fn sys(text: &str, start: f64, end: f64) -> TranscriptSegment {
+    sseg(text, start, end, TranscriptSource::System)
+}
+
+fn mic_texts(v: &[TranscriptSegment]) -> Vec<&str> {
+    v.iter().filter(|s| s.source == TranscriptSource::Mic).map(|s| s.text.as_str()).collect()
+}
+
+/// Three system segments of one utterance with a 0.3–0.4 s pause between them.
+fn three_part_system() -> [TranscriptSegment; 3] {
+    [
+        sys("вчера мы долго обсуждали новый релиз мобильного приложения для клиентов", 0.0, 5.0),
+        sys("команда тестирования нашла критическую ошибку в авторизации поздно вечером", 5.3, 9.0),
+        sys("поэтому выкатку перенесли на следующую пятницу после обеда", 9.4, 14.0),
+    ]
+}
+
+#[test]
+fn test_merge_real_bleed_straddling_two_system_segments() {
+    // Meeting B09E2819 «Демонстрация веб-эмулятора iPhone iDroid.run», no headphones.
+    let mic_segs = [
+        mic("Раз, два, три, четыре, пять, шесть, семь, восемьдесят, десять, не останется прочитать.", 0.84, 4.72),
+        mic(
+            "Сайт, на который вам надо отправиться, называется iDroid.ru. Заходите, и тут прям можно мышкой \
+потыкать, вообще во всякие калькуляторы, там, я не знаю, всякие настроечки.",
+            13.36,
+            24.12,
+        ),
+        mic(
+            "Здесь же можно скачать АПКХу и почитать сорс на два. Указано, что работа 123, 120 фпс, меньше \
+соответственно минуты на то.",
+            26.8,
+            38.8,
+        ),
+    ];
+    let sys_segs = [
+        sys(
+            "Вся информация также есть на гитхабе, ребята развлекаются, нужно много всяких модов и сборок \
+натыкать, но это реализуемо. Сможете по сайтикам ходить и в GTA 6, чтобы не отвлекаться. Сайт, на который \
+вам надо отправиться, называется iDroid.run.",
+            1.68,
+            17.16,
+        ),
+        sys(
+            "Заходите, и тут прям можно мышкой потыкать, вообще во всякие калькуляторы, там, я не знаю, всякие \
+настроечки. Вот она всё выглядит как на настоящем айфоне. Здесь же можно скачать АПКХу и почитать ссорс на \
+гитхабе, что там вообще написано.",
+            17.6,
+            32.08,
+        ),
+        sys("Указано, что работает это всё нативно, 120 фпс, меньше, соответственно, минуты на трону.", 32.44, 39.04),
+    ];
+    // The Swift tiers alone keep both bleed segments.
+    let swift_only = MergeParams { span_threshold: f64::INFINITY, trim_threshold: f64::INFINITY, ..MergeParams::default() };
+    assert_eq!(mic_texts(&TranscriptMerge::merge_with(&mic_segs, &sys_segs, swift_only)).len(), 3);
+    let merged = TranscriptMerge::merge(&mic_segs, &sys_segs);
+    assert_eq!(mic_texts(&merged), vec![mic_segs[0].text.as_str()]);
+    assert_eq!(merged.iter().filter(|s| s.source == TranscriptSource::System).count(), 3);
+}
+
+#[test]
+fn test_merge_bleed_straddling_three_system_segments_dropped() {
+    let m = [mic(
+        "релиз мобильного приложения для клиентов команда тестирования нашла критическую ошибку в авторизация \
+поэтому выкатку перенесли",
+        3.0,
+        12.5,
+    )];
+    let merged = TranscriptMerge::merge(&m, &three_part_system());
+    assert!(mic_texts(&merged).is_empty());
+    assert_eq!(merged.len(), 3);
+}
+
+#[test]
+fn test_merge_genuine_speech_over_system_chain_kept() {
+    let m = [mic("я думаю нам стоит сначала поговорить с бизнесом и согласовать сроки заранее", 3.0, 12.5)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m, &three_part_system())).len(), 1);
+}
+
+#[test]
+fn test_merge_backchannels_over_system_chain_kept() {
+    let m = [mic("угу да да", 4.0, 6.0), mic("ага понятно", 8.5, 10.0)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m, &three_part_system())), vec!["угу да да", "ага понятно"]);
+}
+
+#[test]
+fn test_merge_user_repeats_other_side_in_different_order_kept() {
+    let m = [mic("перенесли выкатку на пятницу потому что ошибку критическую нашла команда тестирования", 6.0, 13.0)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m, &three_part_system())).len(), 1);
+}
+
+#[test]
+fn test_merge_span_needs_gap_free_system_chain() {
+    let s = [sys("слава богу открываю тогда", 0.0, 2.5), sys("только на таблетках поэтому б", 3.2, 5.2)];
+    let m = [mic("открываю тогда только на таблетках поэтому", 0.2, 5.3)];
+    assert!(mic_texts(&TranscriptMerge::merge(&m, &s)).is_empty());
+    // The same words across a 2.5 s hole in the other side's speech are not provably bleed.
+    let s_gap = [sys("слава богу открываю тогда", 0.0, 2.5), sys("только на таблетках поэтому б", 5.0, 7.0)];
+    let m_gap = [mic("открываю тогда только на таблетках поэтому", 0.2, 7.1)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m_gap, &s_gap)).len(), 1);
+}
+
+#[test]
+fn test_merge_short_span_with_extra_word_kept() {
+    // 5 content words, one («подожди») absent from the system chain: maybe the user's interjection.
+    let s = [sys("слава богу открываю тогда", 0.0, 2.5), sys("только на таблетках поэтому б", 3.2, 5.2)];
+    let m = [mic("тогда ща подожди только на таблетках поэтому", 0.2, 5.3)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m, &s)).len(), 1);
+}
+
+#[test]
+fn test_merge_span_echo_guard_keeps_user_repeating_farewell() {
+    let s = [
+        sys("отлично коллеги тогда давайте быстро подведем итоги задачи распределили сроки согласовали всем хорошего дня", 0.0, 6.0),
+        sys("угу пока", 6.5, 8.0),
+    ];
+    // Without the repeated «хорошего дня» the same segment is bleed.
+    let bleed = [mic("подведем итоги задачи распределили сроки согласовали всем хорошего дня угу пока", 1.0, 8.2)];
+    assert!(mic_texts(&TranscriptMerge::merge(&bleed, &s)).is_empty());
+    let echoed = [mic("подведем итоги задачи распределили сроки согласовали всем хорошего дня хорошего дня угу пока", 1.0, 8.2)];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&echoed, &s)).len(), 1);
+}
+
+#[test]
+fn test_merge_trims_leading_bleed_sentence() {
+    let s = [sys("Мы решили перенести релиз мобильного приложения на следующую неделю.", 0.0, 6.0)];
+    let lead = "Перенести релиз мобильного приложения на следующую неделю. ";
+    let reply = "Хорошо, тогда я предупрежу поддержку и маркетинг.";
+    let original = mic(&format!("{lead}{reply}"), 3.0, 10.0);
+    let merged = TranscriptMerge::merge(std::slice::from_ref(&original), &s);
+    let kept: Vec<&TranscriptSegment> = merged.iter().filter(|s| s.source == TranscriptSource::Mic).collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text, reply);
+    assert_eq!(kept[0].id, original.id);
+    let expected_start = 3.0 + 7.0 * lead.chars().count() as f64 / original.text.chars().count() as f64;
+    assert!((kept[0].start_seconds - expected_start).abs() < 1e-9);
+    assert!((kept[0].end_seconds - 10.0).abs() < 1e-9);
+}
+
+#[test]
+fn test_merge_trim_keeps_user_repeating_other_sides_sentence() {
+    let s = [sys("Пожалуйста, повторите за мной: сегодня мы запускаем новую платежную систему.", 0.0, 4.0)];
+    let m = [mic(
+        "Сегодня мы запускаем новую платежную систему. Итак, сегодня мы запускаем новую платежную систему, правильно?",
+        2.0,
+        9.0,
+    )];
+    let merged = TranscriptMerge::merge(&m, &s);
+    assert_eq!(mic_texts(&merged), vec!["Итак, сегодня мы запускаем новую платежную систему, правильно?"]);
+}
+
+#[test]
+fn test_merge_all_sentences_bleed_dropped() {
+    let s = [
+        sys(
+            "Ну это сложновато, у нас одна общая учётка на всех. Я знаю одного человека, у него есть реальная \
+учётка, его персональная учётка.",
+            0.0,
+            8.0,
+        ),
+        sys("Я иногда проверял, могу у него спросить и просто зайти на стейдже. На проде так нельзя.", 9.9, 16.0),
+    ];
+    let m = [mic(
+        "Я знаю одного человека, у него есть реальная учётка, его персональная учётка. И я иногда проверял, \
+могу у него спросить и просто зайти на стейдже.",
+        4.0,
+        15.0,
+    )];
+    assert!(mic_texts(&TranscriptMerge::merge(&m, &s)).is_empty());
+}
+
+#[test]
+fn test_merge_single_sentence_partial_bleed_kept_whole() {
+    // No sentence boundary to cut at, and too little of it is bleed for the spanning tier.
+    let m = [mic(
+        "команда тестирования нашла критическую ошибку а я считаю что надо срочно звать бэкенд и разбираться",
+        5.5,
+        12.0,
+    )];
+    assert_eq!(mic_texts(&TranscriptMerge::merge(&m, &three_part_system())).len(), 1);
+}
+
+#[test]
+fn test_sentence_ranges() {
+    let text = "Это 2.28 версия. Сайт iDroid.run работает! Правда?.. «Да.» Конец";
+    let parts: Vec<&str> = sentence_ranges(text).into_iter().map(|r| text[r].trim()).collect();
+    assert_eq!(parts, vec!["Это 2.28 версия.", "Сайт iDroid.run работает!", "Правда?..", "«Да.»", "Конец"]);
+    assert_eq!(sentence_ranges("без точки"), vec![0.."без точки".len()]);
+    assert_eq!(sentence_ranges("Одно.  ").len(), 1);
 }
 
 #[test]

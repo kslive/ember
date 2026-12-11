@@ -246,13 +246,20 @@ fn resolve_standard() -> Defaults {
         assert!(over != PROD_DOMAIN || identity().flavor == Flavor::Prod, "EMBER_DEFAULTS_SUITE must not be {PROD_DOMAIN}");
         return Defaults::suite(&over).expect("EMBER_DEFAULTS_SUITE suite");
     }
+    domain(want)
+}
+
+/// The defaults of `name`: `standardUserDefaults` when `name` is the running bundle's own id
+/// (Foundation refuses a suite named like the main bundle), else a suite. Used by helpers that
+/// pick the flavor at run time (ember-mcp reads the app's domain from inside its bundle).
+pub fn domain(name: &str) -> Defaults {
     let running = NSBundle::mainBundle().bundleIdentifier().map(|s| s.to_string());
-    if running.as_deref() == Some(want) {
-        return Defaults { inner: NSUserDefaults::standardUserDefaults(), domain: want.to_owned() };
+    if running.as_deref() == Some(name) {
+        return Defaults { inner: NSUserDefaults::standardUserDefaults(), domain: name.to_owned() };
     }
-    Defaults::suite(want).unwrap_or_else(|| Defaults {
+    Defaults::suite(name).unwrap_or_else(|| Defaults {
         inner: NSUserDefaults::standardUserDefaults(),
-        domain: want.to_owned(),
+        domain: name.to_owned(),
     })
 }
 

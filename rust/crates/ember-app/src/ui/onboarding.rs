@@ -15,7 +15,7 @@ pub enum OnboardingStep {
     Language,
     Welcome,
     Summary,
-    Whisper,
+    Speech,
 }
 
 #[derive(Clone)]
@@ -37,6 +37,8 @@ struct CardGroup {
 struct Cx {
     deps: SettingsDeps,
     step: State<OnboardingStep>,
+    /// The step whose page is on screen; trails `step` by one render on a step change.
+    displayed: State<OnboardingStep>,
     going_back: State<bool>,
     on_complete: Rc<dyn Fn()>,
 }
@@ -59,14 +61,21 @@ impl Cx {
         let b = b?;
         Some(self.t(if b == ember_core::models::ModelBadge::Recommended { "model.badge.recommended" } else { "model.badge.balanced" }))
     }
+    /// SwiftUI drops the old page instantly and only animates the new one in (measured: the frame
+    /// 17 ms after Continue is already empty), so the change is not animated here; [`body`] then
+    /// inserts the new page in its own easeInOut(0.32) transaction.
     fn advance(&self, s: OnboardingStep) {
-        self.going_back.set(false);
-        self.step.set(s);
+        without_animation(|| {
+            self.going_back.set(false);
+            self.step.set(s);
+        });
     }
     fn go_back(&self, s: OnboardingStep, cancel: impl FnOnce()) {
         cancel();
-        self.going_back.set(true);
-        self.step.set(s);
+        without_animation(|| {
+            self.going_back.set(true);
+            self.step.set(s);
+        });
     }
 }
 
@@ -82,6 +91,7 @@ pub fn onboarding_view_at(deps: &SettingsDeps, on_complete: Rc<dyn Fn()>, initia
         let cx = Cx {
             deps: deps.clone(),
             step: scope.state(|| initial),
+            displayed: scope.state(|| initial),
             going_back: scope.state(|| false),
             on_complete: on_complete.clone(),
         };
@@ -91,34 +101,46 @@ pub fn onboarding_view_at(deps: &SettingsDeps, on_complete: Rc<dyn Fn()>, initia
 
 fn body(cx: &Cx) -> View {
     let step = cx.step.get();
-    let page = match step {
-        OnboardingStep::Language => centered(440.0, language_step(cx)),
-        OnboardingStep::Welcome => centered(440.0, welcome_step(cx)),
-        OnboardingStep::Summary => summary_step(cx),
-        OnboardingStep::Whisper => whisper_step(cx),
-    };
+    let displayed = cx.displayed.get();
     let dx = 30.0;
     let back = cx.going_back.get();
     let transition = Transition::asymmetric(
         Transition::opacity().combined(Transition::offset(if back { -dx } else { dx }, 0.0)),
         Transition::opacity().combined(Transition::offset(if back { dx } else { -dx }, 0.0)),
     );
-    let active = match step {
+    let page = if displayed == step {
+        let page = match step {
+            OnboardingStep::Language => centered(440.0, language_step(cx)),
+            OnboardingStep::Welcome => centered(440.0, welcome_step(cx)),
+            OnboardingStep::Summary => summary_step(cx),
+            OnboardingStep::Speech => speech_step(cx),
+        };
+        page.id(step).transition(transition)
+    } else {
+        // The old page is gone (removed without animation); insert the new one with
+        // `.animation(.easeInOut(duration: 0.32), value: step)`.
+        let shown = cx.displayed.clone();
+        Color::CLEAR
+            .into_view()
+            .frame(FrameSpec::fixed(0.0, 0.0))
+            .id(("entering", step))
+            .on_appear(move || with_animation(Animation::ease_in_out(0.32), || shown.set(step)))
+    };
+    let active = match displayed {
         OnboardingStep::Language | OnboardingStep::Welcome => 0,
         OnboardingStep::Summary => 1,
-        OnboardingStep::Whisper => 2,
+        OnboardingStep::Speech => 2,
     };
     ZStack::new(views![
         EmberColor::BG.into_view().ignores_safe_area(),
-        page.id(step).transition(transition),
-        (step != OnboardingStep::Language).then(|| onboarding_dots(active, 3, None)
+        page,
+        (displayed != OnboardingStep::Language).then(|| onboarding_dots(active, 3, None)
             .padding_edges(Edges::BOTTOM, 36.0)
             .allows_hit_testing(false)
             .transition(Transition::opacity())),
     ])
     .alignment(Alignment::BOTTOM)
     .frame(FrameSpec::new().max_width(f64::INFINITY).max_height(f64::INFINITY))
-    .animation(Animation::ease_in_out(0.32), step)
 }
 
 fn centered(max_width: f64, content: View) -> View {
@@ -152,7 +174,7 @@ fn language_step(cx: &Cx) -> View {
         VStack::new(cards).spacing(10.0).padding_edges(Edges::BOTTOM, 8.0),
         onboarding_cta(&cx.t("common.continue"), move || {
             let lang = cont.lang();
-            cont.deps.locale.update(|l| l.set_language(lang));
+            with_animation(Animation::ease_in_out(0.3), || cont.deps.locale.update(|l| l.set_language(lang)));
             cont.advance(OnboardingStep::Welcome);
         }),
     ])
@@ -261,7 +283,7 @@ fn failed(s: Option<&ModelDownloadState>) -> Option<String> {
 fn summary_step(cx: &Cx) -> View {
     let states = cx.deps.backend.summary_states();
     let selected = cx.deps.settings.with(|s| s.summary_model_id().to_string());
-    let groups = SummaryCatalog::groups()
+    let groups = crate::ui::settings::summary_groups()
         .into_iter()
         .map(|g| CardGroup {
             title: cx.t(g.title_key),
@@ -271,8 +293,7 @@ fn summary_step(cx: &Cx) -> View {
                 .map(|m| CardVM {
                     id: m.id,
                     name: m.display_name,
-                    desc: m.note_key.map(|k| cx.t(k) + " · ").unwrap_or_default()
-                        + &cx.deps.locale.with(|l| l.t_args("model.ramHint", &[("g", &m.ram_hint_gb.to_string())])),
+                    desc: crate::ui::settings::summary_model_desc(cx.lang(), m),
                     meta: format!("{} {} · {} {}", m.size_mb, cx.size_unit(), m.context_tokens, cx.t("model.tokens")),
                     badge: cx.badge_text(m.badge),
                     size_mb: m.size_mb,
@@ -294,24 +315,24 @@ fn summary_step(cx: &Cx) -> View {
         &cx.t("common.next"),
         false,
         states.get(&selected) == Some(&ModelDownloadState::Ready),
-        Rc::new(move || nxt.advance(OnboardingStep::Whisper)),
+        Rc::new(move || nxt.advance(OnboardingStep::Speech)),
     )
 }
 
-fn whisper_step(cx: &Cx) -> View {
+fn speech_step(cx: &Cx) -> View {
     let states = cx.deps.backend.transcription_states();
     let selected = cx.deps.settings.with(|s| s.whisper_model_id().to_string());
     let groups = TranscriptionCatalog::groups()
         .into_iter()
         .map(|g| CardGroup {
-            title: cx.t(g.title_key),
+            title: cx.t(crate::ui::settings::speech_group_key(g.title_key)),
             cards: g
                 .models
                 .iter()
                 .map(|m| CardVM {
                     id: m.id,
                     name: m.display_name,
-                    desc: cx.deps.locale.with(|l| l.transcription_model_description(m)),
+                    desc: crate::ui::settings::speech_model_desc(cx.lang(), m),
                     meta: format!("{} {}", m.size_mb, cx.size_unit()),
                     badge: cx.badge_text(m.badge),
                     size_mb: m.size_mb,
@@ -444,8 +465,11 @@ fn whisper_action(cx: &Cx, id: &str) {
 }
 
 /// The transcription model is ready (footer gate); the summary model downloads in the background.
+/// The (possibly implicit) summary choice is persisted: once `onboarded` is set, an unstored id
+/// would resolve to Swift 1.7.1's default instead (`SettingsStore::default_summary_model_id`).
 fn finish_onboarding(cx: &Cx) {
     let s = cx.deps.settings.with(|s| s.summary_model_id().to_string());
+    cx.deps.settings.update(|st| st.set_summary_model_id(s.as_str()));
     if cx.deps.backend.summary_states().get(&s) != Some(&ModelDownloadState::Ready)
         && let Some(spec) = SummaryCatalog::spec(&s) {
             cx.deps.backend.start_summary_download(&s, spec.repo_id);

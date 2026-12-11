@@ -4,16 +4,11 @@
     "*звук сцены*",
     "Hello HELLO",
     "   ...  ",
-    "微软发布",
-    "好",
-    "买了iPhone很开心",
     "привет mir",
     "ΟΔΟΣ ΣΟΦΟΣ",
     "İstanbul İzmir",
     "Straße STRASSE",
     "e\u0301te\u0301 café",
-    "がぎぐ か\u3099き\u3099",
-    "한국어 테스트 문장입니다",
     "１２３ x² ½ ٣",
     "नमस्ते दुनिया",
     "emoji 👍🏽 test 🇷🇺 flag",
@@ -22,7 +17,6 @@
     "ﬁne ﬂow Ǆ ǅ",
     "a-b_c.d,e;f:g",
     "Ёжик и ёлка ЁЖ",
-    "日本語のテキスト、カタカナ。",
     "Ⅻ ⅻ ①②",
     "",
     " ",
@@ -38,7 +32,6 @@
     "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.\n",
     "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more\n",
     "# Meeting.\n\n> [!tip] ...\n",
-    "# 会议\n\n> [!tip] 我们决定推迟发布。然后讨论了预算\n",
     "#\u00a0Заголовок с nbsp\n",
     "# \u0301combining\n# Second\n",
     "  # Indented title  \n",
@@ -71,7 +64,6 @@
     {"mic": [["раз два три", 0, 1]], "sys": [["раз два три", 7, 8]]},
     {"mic": [["one two three four five six", 3, 2]], "sys": [["one two three four five six", 9, 9]]},
     {"mic": [["b same start", 1, 2], ["a same start", 1, 2]], "sys": [["z sys", 1, 3], ["y sys", 1, 3]]},
-    {"mic": [["这是一个重要的里程碑对整个行业影响深远", 20, 26], ["我觉得我们应该先讨论预算问题", 20, 26]], "sys": [["微软今天发布了全新的人工智能产品这是一个重要的里程碑对整个行业影响深远未来还会有更多创新", 4, 28]]},
     {"mic": [["кафе\u0301 ресторан бар клуб театр", 10, 12]], "sys": [["кафé ресторан бар клуб театр музей", 9, 14]]}
   ],
   "titles": [
@@ -92,5 +84,5 @@
     "---\nname: a: b\n---\n---\nbody with dashes\n---\n"
   ],
   "slugs": ["Standard", "Протокол встречи", "Meeting  Notes!", "", "---", "Café Ünïcode", "1:1 встреча", "日本語 テスト", "e\u0301te\u0301"],
-  "language_codes": ["ru", "zh", "en", "xx", "ru-RU", "zh-Hans", "r", ""]
+  "language_codes": ["ru", "en", "xx", "ru-RU", "r", ""]
 }

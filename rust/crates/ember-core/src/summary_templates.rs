@@ -38,13 +38,13 @@ pub struct BuiltinVariant {
     pub body: &'static str,
 }
 
-/// A built-in template: stable English file name + native ru/en/zh variants.
+/// A built-in template: stable English file name + native ru/en variants (1.7.1's zh variant
+/// is gone with the language; see [`crate::chinese_removal`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Builtin {
     pub file: &'static str,
     pub ru: BuiltinVariant,
     pub en: BuiltinVariant,
-    pub zh: BuiltinVariant,
 }
 
 impl Builtin {
@@ -52,7 +52,6 @@ impl Builtin {
         match lang {
             AppLanguage::Ru => &self.ru,
             AppLanguage::En => &self.en,
-            AppLanguage::Zh => &self.zh,
         }
     }
 }
@@ -182,11 +181,10 @@ impl SummaryTemplates {
         Some(t.body.replace(Self::PLACEHOLDER, Self::language_name(language_code)))
     }
 
-    /// English name of the language for `{{LANGUAGE}}` (ru/zh, anything else English).
+    /// English name of the language for `{{LANGUAGE}}` (ru, anything else English).
     pub fn language_name(code: &str) -> &'static str {
         match ss::prefix(code, 2) {
             "ru" => "Russian",
-            "zh" => "Chinese",
             _ => "English",
         }
     }
@@ -280,9 +278,8 @@ mod tests {
     }
 
     #[test]
-    fn test_language_name_three_languages() {
+    fn test_language_name_two_languages() {
         assert_eq!(SummaryTemplates::language_name("ru"), "Russian");
-        assert_eq!(SummaryTemplates::language_name("zh"), "Chinese");
         assert_eq!(SummaryTemplates::language_name("en"), "English");
         assert_eq!(SummaryTemplates::language_name("xx"), "English");
     }
@@ -314,7 +311,6 @@ mod tests {
         let standard = SummaryTemplates::standard_builtin();
         assert_eq!(standard.variant(AppLanguage::Ru).name, "Стандартный");
         assert_eq!(standard.variant(AppLanguage::En).name, "Standard");
-        assert_eq!(standard.variant(AppLanguage::Zh).name, "标准");
     }
 
     #[test]

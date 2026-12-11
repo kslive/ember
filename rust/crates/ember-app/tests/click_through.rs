@@ -164,9 +164,10 @@ fn main() {
 
     // Each tab: its label, then a text only that tab shows.
     let tabs = [
-        ("settings.tab.recording", "settings.recording.notifyOnStart"),
-        ("settings.tab.transcription", "settings.transcription.title"),
-        ("settings.tab.summary", "settings.autoSummary"),
+        ("settings.tab.recording", "settings2.notifyOnStart"),
+        ("settings2.tab.speech", "settings2.group.speechModels"),
+        ("settings.tab.summary", "settings2.autoSummary"),
+        ("settings2.tab.integrations", "settings2.export"),
         ("settings.tab.updates", "settings.autoUpdate"),
         ("settings.tab.general", "settings.theme"),
     ];
@@ -188,7 +189,7 @@ fn main() {
 
     assert!(w.click_text(&t("settings.tab.recording")));
     settle();
-    let title = host.frame_of_text(&t("settings.recording.notifyOnStart")).expect("notify-on-start row");
+    let title = host.frame_of_text(&t("settings2.notifyOnStart")).expect("notify-on-start row");
     // The row's toggle: the button right of the title on the same row.
     let toggle = host
         .button_frames()

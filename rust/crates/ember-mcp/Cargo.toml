@@ -1,0 +1,28 @@
+[package]
+name = "ember-mcp"
+description = "Read-only MCP (Model Context Protocol) stdio server over the user's Ember meetings; shipped as Contents/MacOS/ember-mcp."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Compile-time flavor fallback for a binary that does NOT run from an app bundle (cargo run).
+# Inside Ember.app / Ember RS.app the flavor comes from the enclosing bundle at run time.
+prod = ["ember-store/prod"]
+dev = ["ember-store/dev"]
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+ember-store = { workspace = true }
+objc2-foundation = { workspace = true }
+serde_json = { workspace = true }
+# Same version as ember-store (one copy of the system-libsqlite3 binding); `serialize` for the
+# in-memory byte copy used when a read overlaps one of the app's commits.
+rusqlite = { version = "0.41", features = ["serialize"] }
+libc = "0.2"
+
+[[bin]]
+name = "ember-mcp"
+path = "src/main.rs"

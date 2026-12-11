@@ -2,8 +2,8 @@
 //! `NSDateFormatter` (byte-identical to Swift `DateFormatter` output) and sidebar date groups.
 //!
 //! `ember-platform` can't see `ember_core::AppLanguage`, so callers pass the language as its raw
-//! value (`"en" | "ru" | "zh"`, for [`duration`]) or as `AppLanguage.bcp47`
-//! (`"en-US" | "ru-RU" | "zh-CN"`, for the date functions).
+//! value (`"en" | "ru"`, for [`duration`]) or as `AppLanguage.bcp47`
+//! (`"en-US" | "ru-RU"`, for the date functions).
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
@@ -73,7 +73,7 @@ pub fn timecode(seconds: f64) -> String {
 }
 
 /// Human duration `32 min` / `1 h 05 min` / `30 sec` (`Format.duration`); `lang` = AppLanguage raw
-/// value, anything but `ru`/`zh` is English.
+/// value, anything but `ru` is English.
 pub fn duration(seconds: f64, lang: &str) -> String {
     let total = rounded_int(seconds).max(0);
     let h = total / 3600;
@@ -81,20 +81,17 @@ pub fn duration(seconds: f64, lang: &str) -> String {
     if h == 0 && m == 0 && total > 0 {
         let sec = match lang {
             "ru" => "сек",
-            "zh" => "秒",
             _ => "sec",
         };
         return format!("{total} {sec}");
     }
     let min = match lang {
         "ru" => "мин",
-        "zh" => "分钟",
         _ => "min",
     };
     if h > 0 {
         let hl = match lang {
             "ru" => "ч",
-            "zh" => "小时",
             _ => "h",
         };
         return format!("{h} {hl} {m:02} {min}");
@@ -128,6 +125,13 @@ impl DateGroup {
             DateGroup::Day(system_time(&cal.startOfDayForDate(&d)))
         }
     }
+}
+
+/// The next local midnight after `t` (`Calendar.current`; DST days are 23–25 h long).
+pub fn start_of_next_day(t: SystemTime) -> SystemTime {
+    let cal = NSCalendar::currentCalendar();
+    let today = system_time(&cal.startOfDayForDate(&ns_date(t)));
+    system_time(&cal.startOfDayForDate(&ns_date(today + Duration::from_secs(26 * 3600))))
 }
 
 #[cfg(test)]
@@ -198,16 +202,10 @@ mod tests {
     }
 
     #[test]
-    fn test_duration_chinese() {
-        assert!(duration(32.0 * 60.0, "zh").contains("分钟"));
-        assert!(duration(3900.0, "zh").contains("小时"));
-    }
-
-    #[test]
     fn test_duration_sub_minute_seconds() {
         assert_eq!(duration(30.0, "en"), "30 sec");
         assert_eq!(duration(30.0, "ru"), "30 сек");
-        assert!(duration(30.0, "zh").contains("秒"));
+        assert_eq!(duration(30.0, "zh"), "30 sec", "a retired language code falls back to English");
     }
 
     #[test]

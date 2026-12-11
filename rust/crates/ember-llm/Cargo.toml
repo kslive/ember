@@ -20,3 +20,5 @@ minijinja-contrib = { version = "=3.1.0", features = ["pycompat"] }
 unicode-segmentation = "1.12"
 regex = "1"
 libc = "0.2"
+# Integrity of Hub downloads (LFS SHA-256); same version as ember-asr / ember-updater.
+sha2 = "0.10"

@@ -113,7 +113,9 @@ native/dist/
 !native/**/Sources/Models/
 
 # Rust port (rust/): per-agent build dirs, bundles, MLX build cache. The app lockfile is committed.
+# `rust/dist` is a symlink into `rust/dist.noindex/`, which Spotlight skips (no stray app copies in search).
 rust/target/
-rust/dist/
+rust/dist
+rust/dist.noindex/
 rust/vendor/build/
 !rust/Cargo.lock

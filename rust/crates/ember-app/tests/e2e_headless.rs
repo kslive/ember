@@ -21,7 +21,7 @@ use ember_asr::{ModelLocations, TranscriptionService, load_samples_16k};
 use ember_core::settings::keys;
 use ember_core::{AppLanguage, SummaryCatalog};
 use ember_store::MeetingStore;
-use ember_summary::{DeepSeekClient, LiveContextEngine, SummaryService};
+use ember_summary::{CloudClient, LiveContextEngine, SummaryService};
 use support::*;
 
 const SPEED: f64 = 4.0;
@@ -131,7 +131,7 @@ fn main() {
     } else {
         let base = mock_deepseek(requests.clone());
         *platform.key.lock().unwrap() = Some("sk-e2e-mock".into());
-        SummaryService::with_client(DeepSeekClient::with_base(base))
+        SummaryService::with_client(CloudClient::with_base(base))
     };
     let services = Services {
         store: MeetingStore::new(), // <isolated home>/Library/Application Support/Ember RS/ember.sqlite

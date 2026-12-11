@@ -26,7 +26,7 @@ fn oslog(level: Level, msg: &str) {
 }
 use ember_platform::paths;
 
-use crate::deepseek::{ClientError, DeepSeekClient};
+use crate::cloud::{ClientError, CloudClient, CloudCredential, CloudProvider};
 use crate::live_context::{self as logic, LiveContext};
 use crate::live_llm::LiveLLM;
 use crate::service::is_downloaded;
@@ -67,8 +67,9 @@ pub struct LiveContextEntry {
 pub enum LiveEvent {
     Entries(Vec<LiveContextEntry>),
     Phase(Phase),
-    /// First cloud failure of a session (`onCloudError`), reason ≤160 chars.
-    CloudError(String),
+    /// First cloud failure of a session (`onCloudError`), reason ≤160 chars, with the provider
+    /// that failed (the toast reads "<provider>: <reason>").
+    CloudError(CloudProvider, String),
 }
 
 pub type LiveCallback = Arc<dyn Fn(LiveEvent) + Send + Sync>;
@@ -78,8 +79,10 @@ pub type LiveCallback = Arc<dyn Fn(LiveEvent) + Send + Sync>;
 #[derive(Clone)]
 pub struct LiveSettings {
     pub route: Arc<dyn Fn() -> String + Send + Sync>,
-    pub deepseek_key: Arc<dyn Fn() -> Option<String> + Send + Sync>,
-    pub deepseek_model: Arc<dyn Fn() -> Option<String> + Send + Sync>,
+    /// The active cloud provider's credential (`None` = no cloud: local engine or no key).
+    pub cloud: Arc<dyn Fn() -> Option<CloudCredential> + Send + Sync>,
+    /// The stored model choice of a provider.
+    pub cloud_model: Arc<dyn Fn(CloudProvider) -> Option<String> + Send + Sync>,
     pub local_model_id: Arc<dyn Fn() -> String + Send + Sync>,
     pub language: Arc<dyn Fn() -> AppLanguage + Send + Sync>,
 }
@@ -88,8 +91,8 @@ impl Default for LiveSettings {
     fn default() -> Self {
         Self {
             route: Arc::new(SettingsStore::live_overlay_model_route),
-            deepseek_key: Arc::new(ember_store::secret_store::deepseek_key),
-            deepseek_model: Arc::new(SettingsStore::deepseek_model_id),
+            cloud: Arc::new(CloudCredential::active),
+            cloud_model: Arc::new(SettingsStore::cloud_model_id),
             local_model_id: Arc::new(SettingsStore::live_overlay_local_model_id),
             language: Arc::new(AppLanguage::current),
         }
@@ -105,7 +108,8 @@ struct State {
     last_block_chars: usize,
     last_generated_at: Option<Instant>,
     cloud_failed_at: Option<Instant>,
-    cached_cloud_model: Option<String>,
+    /// Resolved live model of the provider it was resolved for.
+    cached_cloud_model: Option<(CloudProvider, String)>,
     consecutive_failures: u32,
     started_at: Instant,
     last_launch_at: Option<Instant>,
@@ -126,7 +130,7 @@ struct State {
 struct Inner {
     st: Mutex<State>,
     llm: LiveLLM,
-    cloud: DeepSeekClient,
+    cloud: CloudClient,
     settings: LiveSettings,
     on_event: Mutex<Option<LiveCallback>>,
 }
@@ -144,10 +148,10 @@ impl Default for LiveContextEngine {
 
 impl LiveContextEngine {
     pub fn new() -> Self {
-        Self::with(DeepSeekClient::default(), LiveSettings::default())
+        Self::with(CloudClient::default(), LiveSettings::default())
     }
 
-    pub fn with(cloud: DeepSeekClient, settings: LiveSettings) -> Self {
+    pub fn with(cloud: CloudClient, settings: LiveSettings) -> Self {
         Self {
             inner: Arc::new(Inner {
                 st: Mutex::new(State {
@@ -209,8 +213,8 @@ impl LiveContextEngine {
         self.emit(LiveEvent::Phase(p));
     }
 
-    fn key(&self) -> Option<String> {
-        (self.inner.settings.deepseek_key)()
+    fn cred(&self) -> Option<CloudCredential> {
+        (self.inner.settings.cloud)()
     }
     fn route(&self) -> String {
         (self.inner.settings.route)()
@@ -229,7 +233,7 @@ impl LiveContextEngine {
 
     /// `canServe` (LCE:97-99).
     pub fn can_serve(&self) -> bool {
-        self.key().is_some() || self.local_repo_id().is_some()
+        self.cred().is_some() || self.local_repo_id().is_some()
     }
 
     /// `start()` (LCE:107-157). Blocking (loads + prewarms the local model when needed)
@@ -252,18 +256,22 @@ impl LiveContextEngine {
         self.emit(LiveEvent::Entries(vec![]));
         self.set_phase(Phase::Waiting);
         let route = self.route();
-        let key = self.key();
-        let has_key = key.is_some();
+        let cred = self.cred();
+        let has_key = cred.is_some();
         live_log::reset();
-        live_log::append(&format!("start route={route} hasKey={has_key} lang={}", self.lang().raw_value()));
-        let need_resolve = self.inner.st.lock().unwrap().cached_cloud_model.is_none();
-        if route != "local" && need_resolve && let Some(key) = key {
+        let provider = cred.as_ref().map_or("-", |c| c.provider.id());
+        live_log::append(&format!("start route={route} hasKey={has_key} provider={provider} lang={}", self.lang().raw_value()));
+        let need_resolve = {
+            let s = self.inner.st.lock().unwrap();
+            cred.as_ref().is_some_and(|c| s.cached_cloud_model.as_ref().is_none_or(|(p, _)| *p != c.provider))
+        };
+        if route != "local" && need_resolve && let Some(cred) = cred {
             let this = self.clone();
             thread::spawn(move || {
-                let stored = (this.inner.settings.deepseek_model)();
-                let model = this.inner.cloud.resolve_model(&key, stored.as_deref(), true, &CancelToken::new()).ok().flatten();
+                let stored = (this.inner.settings.cloud_model)(cred.provider);
+                let model = this.inner.cloud.resolve_model(&cred, stored.as_deref(), true, &CancelToken::new()).ok().flatten();
                 live_log::append(&format!("cloud model resolved: {}", model.as_deref().unwrap_or("NONE")));
-                this.inner.st.lock().unwrap().cached_cloud_model = model;
+                this.inner.st.lock().unwrap().cached_cloud_model = model.map(|m| (cred.provider, m));
             });
         }
         let needs_local_now = route == "local" || !has_key;
@@ -315,7 +323,7 @@ impl LiveContextEngine {
     }
 
     fn cloud_now(&self, s: &State) -> bool {
-        self.route() != "local" && self.key().is_some() && s.cloud_failed_at.is_none()
+        self.route() != "local" && self.cred().is_some() && s.cloud_failed_at.is_none()
     }
 
     /// `maybeGenerate()` (LCE:176-220).
@@ -365,7 +373,8 @@ impl LiveContextEngine {
 
     /// `generate(tail:full:)` (LCE:222-279).
     fn generate(&self, tail: &str, full: &str) {
-        let has_key = self.key().is_some();
+        let cred = self.cred();
+        let has_key = cred.is_some();
         let route = self.route();
         let (pid, use_cloud) = {
             let mut s = self.inner.st.lock().unwrap();
@@ -400,8 +409,8 @@ impl LiveContextEngine {
                     CLOUD_RETRY_COOLDOWN.as_secs()
                 ));
                 oslog(Level::Error, &format!("cloud pass failed: {reason}"));
-                if toast {
-                    self.emit(LiveEvent::CloudError(gprefix(&reason, 160).to_string()));
+                if toast && let Some(c) = &cred {
+                    self.emit(LiveEvent::CloudError(c.provider, gprefix(&reason, 160).to_string()));
                 }
             }
         }
@@ -413,13 +422,12 @@ impl LiveContextEngine {
             return;
         }
         let elapsed = started.elapsed().as_secs();
-        let lang = self.lang();
         let parsed = if raw.is_empty() {
             None
         } else {
             logic::visible_text(&raw)
                 .and_then(|v| logic::parse(&v))
-                .and_then(|p| logic::reject_foreign_script(p, lang))
+                .and_then(logic::reject_foreign_script)
         };
         let Some(parsed) = parsed else {
             let degrade = {
@@ -460,15 +468,16 @@ impl LiveContextEngine {
 
     /// `maybeProbeCloud()` (LCE:284-323): 1-token ping raced against 10 s.
     fn maybe_probe_cloud(&self) {
-        let (key, model) = {
+        let (cred, model) = {
             let mut s = self.inner.st.lock().unwrap();
             let Some(failed_at) = s.cloud_failed_at else { return };
             if s.probe_in_flight || failed_at.elapsed() < CLOUD_RETRY_COOLDOWN || self.route() == "local" {
                 return;
             }
-            let Some(key) = self.key() else { return };
+            let Some(cred) = self.cred() else { return };
             s.probe_in_flight = true;
-            (key, s.cached_cloud_model.clone())
+            let model = s.cached_cloud_model.as_ref().filter(|(p, _)| *p == cred.provider).map(|(_, m)| m.clone());
+            (cred, model)
         };
         let this = self.clone();
         thread::spawn(move || {
@@ -480,7 +489,7 @@ impl LiveContextEngine {
                 let ok = match model {
                     None => false,
                     Some(m) => matches!(
-                        cloud.chat(&key, &m, "ping", "ping", 1, Some(Duration::from_secs(8)), &c2),
+                        cloud.chat(&cred, &m, "ping", "ping", 1, Some(Duration::from_secs(8)), &c2),
                         Ok(_) | Err(ClientError::OutputTokenLimit)
                     ),
                 };
@@ -617,7 +626,7 @@ impl LiveContextEngine {
             v
         };
         let echo_tail = self.inner.st.lock().unwrap().current_echo_tail.clone();
-        if let Some(parsed) = logic::parse(&visible).and_then(|p| logic::reject_foreign_script(p, self.lang()))
+        if let Some(parsed) = logic::parse(&visible).and_then(logic::reject_foreign_script)
             && !logic::is_echo(&parsed.topic, &echo_tail)
         {
             self.upsert(parsed, pass);
@@ -626,20 +635,20 @@ impl LiveContextEngine {
 
     /// `cloudGenerate(system:tail:pass:)` (LCE:429-451).
     fn cloud_generate(&self, system: &str, tail: &str, pass: u64, cancel: &CancelToken) -> String {
-        let Some(key) = self.key() else { return String::new() };
+        let Some(cred) = self.cred() else { return String::new() };
         let result = (|| {
             let cached = self.inner.st.lock().unwrap().cached_cloud_model.clone();
             let model = match cached {
-                Some(m) => Some(m),
-                None => {
-                    let stored = (self.inner.settings.deepseek_model)();
-                    let m = self.inner.cloud.resolve_model(&key, stored.as_deref(), true, cancel)?;
-                    self.inner.st.lock().unwrap().cached_cloud_model = m.clone();
+                Some((p, m)) if p == cred.provider => Some(m),
+                _ => {
+                    let stored = (self.inner.settings.cloud_model)(cred.provider);
+                    let m = self.inner.cloud.resolve_model(&cred, stored.as_deref(), true, cancel)?;
+                    self.inner.st.lock().unwrap().cached_cloud_model = m.clone().map(|m| (cred.provider, m));
                     m
                 }
             };
             let Some(model) = model else { return Ok(String::new()) };
-            self.inner.cloud.chat_stream(&key, &model, system, tail, 144, cancel, &mut |t| self.apply_partial(t, pass))
+            self.inner.cloud.chat_stream(&cred, &model, system, tail, 144, cancel, &mut |t| self.apply_partial(t, pass))
         })();
         match result {
             Ok(t) => t,

@@ -10,6 +10,14 @@ publish.workspace = true
 name = "ember-visual-diff"
 path = "src/main.rs"
 
+[[example]]
+name = "whats_new_showcase"
+required-features = ["screens"]
+
+[[example]]
+name = "cloud_settings_shots"
+required-features = ["screens"]
+
 [features]
 # App-screen cases need the ember-app library; enable with `--features screens`.
 screens = ["dep:ember-app"]

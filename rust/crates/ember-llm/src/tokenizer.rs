@@ -5,6 +5,7 @@
 use crate::{AdditionalContext, ChatMessage, LlmError};
 use serde_json::{Map, Value};
 use std::path::Path;
+use std::sync::OnceLock;
 
 /// Plain ChatML used when a repo ships no usable template (`ModelIO.swift:113-115`).
 pub const CHATML_TEMPLATE: &str = "{% for message in messages %}<|im_start|>{{ message['role'] }}\n{{ message['content'] }}<|im_end|>\n{% endfor %}<|im_start|>assistant\n";
@@ -20,6 +21,8 @@ pub struct EmberTokenizer {
     template_override: Option<String>,
     eos_token: Option<String>,
     unknown_token: Option<String>,
+    /// [`crate::script_guard::cjk_token_ids`], computed on first use.
+    cjk_token_ids: OnceLock<Vec<u32>>,
 }
 
 /// `addedTokenAsString`: a string, or the `content` of an AddedToken dictionary.
@@ -48,7 +51,14 @@ impl EmberTokenizer {
         };
         let eos_token = tokenizer_config.get("eos_token").and_then(token_string);
         let unknown_token = tokenizer_config.get("unk_token").and_then(token_string);
-        let mut t = EmberTokenizer { tokenizer, tokenizer_config, template_override: None, eos_token, unknown_token };
+        let mut t = EmberTokenizer {
+            tokenizer,
+            tokenizer_config,
+            template_override: None,
+            eos_token,
+            unknown_token,
+            cjk_token_ids: OnceLock::new(),
+        };
         let jinja = std::fs::read_to_string(dir.join("chat_template.jinja")).ok().filter(|s| !s.is_empty());
         if let Some(text) = jinja {
             t.template_override = Some(text);
@@ -60,6 +70,11 @@ impl EmberTokenizer {
 
     pub fn template_override(&self) -> Option<&str> {
         self.template_override.as_deref()
+    }
+
+    /// Vocabulary ids that would emit CJK text (computed once per tokenizer, then cached).
+    pub fn cjk_token_ids(&self) -> &[u32] {
+        self.cjk_token_ids.get_or_init(|| crate::script_guard::cjk_token_ids(&self.tokenizer))
     }
 
     /// `encode(text:addSpecialTokens:)`.

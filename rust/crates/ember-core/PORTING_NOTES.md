@@ -12,11 +12,11 @@ Toast/ToastInfo, Export/SummaryExport}.swift` at release/1.7.1.
 ## Verification
 - Swift tests ported 1:1 (same cases/expectations): LocalizationTests, DiarizationLogicTests, SummaryExportTests,
   SummaryTemplatesTests, SettingsStoreTests (non-secret), OnboardingTests (logic: language table, catalogs, groups,
-  gating, accent presets, localization keys), MainFlowTests (search, nav, LiveMerge, title extraction, TranscriptMerge
-  incl. CJK, ProcessingStage), SummaryLogicTests (title/TL;DR, sanitize, auto-summary setting, SummaryGroundingTests),
+  gating, accent presets, localization keys), MainFlowTests (search, nav, LiveMerge, title extraction, TranscriptMerge,
+  ProcessingStage), SummaryLogicTests (title/TL;DR, sanitize, auto-summary setting, SummaryGroundingTests),
   TranscriptionLogicTests (`testCatalogEngineMapping`), EmberTests (`testCatalogs`, `testLocalizationCompleteness`).
 - Differential oracle (`tests/oracle.rs`): `gen/oracle/run.sh` compiles the real Swift logic files and records outputs
-  for an adversarial corpus (Greek final sigma, İ, ß, combining marks, kana dakuten, Hangul, Devanagari, full-width and
+  for an adversarial corpus (Greek final sigma, İ, ß, combining marks, Devanagari, full-width and
   Arabic digits, Kelvin sign / long s under case-insensitive regex, CRLF, NBSP/em space, ligatures, duplicate and
   equal-start segments, malformed YAML headers). The Rust port matches every output.
 
@@ -55,3 +55,15 @@ Toast/ToastInfo, Export/SummaryExport}.swift` at release/1.7.1.
 - Tests of other crates' code in the same Swift files (SummaryService budgets/chunks/prompts, ThinkStripper,
   TranscriptionService, AudioLevel, Format, ModelPaths, MeetingStore, ModelCardState, SageIntegration) are ported by
   their owners.
+
+## Ember 2.0: Chinese removed (owner decision, PLAN.md §10)
+- `AppLanguage` = en/ru; `gen/main.swift` skips `LocalizedStrings.zh` and the zh built-in variants (Swift sources
+  unchanged; the gen/oracle stubs keep `case zh` only so those sources compile). A `zh*` system language → English.
+- Zh-only logic dropped: CJK character bigrams in `tokenize_ordered`/`content_tokens`, full-width sentence
+  terminators in the bleed trim, zh generic titles/filler stems — only Whisper produced Chinese transcripts. The
+  oracle corpus lost its CJK/kana/Hangul strings, the zh markdown/merge cases and the zh language codes
+  (`oracle_expected.json` regenerated; the remaining outputs are unchanged).
+- `chinese_removal` (first 2.0 launch, guard `ember.chineseRemoved`): `ember.language = zh` → `en`; with
+  `ember.templatesLanguage = zh`, built-ins byte-identical to the 1.7.1 zh text (FNV-1a fingerprints from the
+  generator) are rewritten in the UI language, user-edited ones are kept, deleted ones stay deleted, and
+  `ember.templatesLanguage` is set to the UI language so the regular seeding does not overwrite the kept ones.

@@ -1,12 +1,111 @@
-//! Qwen3 — port of mlx-swift-lm 3.31.4 `MLXLLM/Models/Qwen3.swift` (tied + untied heads) and the
-//! weight loading of `MLXLMCommon/Load.swift` (every `*.safetensors` in the directory, quantized
-//! layers detected by the presence of `<path>.scales`).
+//! Model architectures and their shared building blocks.
+//!
+//! * Qwen3 — port of mlx-swift-lm 3.31.4 `MLXLLM/Models/Qwen3.swift` (tied + untied heads).
+//! * [`crate::qwen35`] — Qwen3.5 (`qwen3_5`, hybrid Gated DeltaNet + gated attention).
+//! * [`crate::deepseek_v3`] — DeepSeek-V3 layout (`deepseek_v3`: MLA + sigmoid-routed MoE),
+//!   used by Sber's GigaChat 3.x Lightning.
+//!
+//! Weight loading follows `MLXLMCommon/Load.swift`: every `*.safetensors` in the directory,
+//! quantized layers detected by the presence of `<path>.scales`.
 use crate::LlmError;
 use crate::config::{BaseConfiguration, Qwen3Configuration};
+use crate::deepseek_v3::DeepseekV3Model;
 use crate::kv_cache::PromptCache;
+use crate::qwen35::Qwen35Model;
 use ember_mlx::{Array, Result as MlxResult, fast, ops};
 use std::collections::HashMap;
 use std::path::Path;
+
+/// A loaded causal LM (dispatch on `config.json` `model_type`).
+pub enum LanguageModel {
+    Qwen3(Qwen3Model),
+    Qwen35(Qwen35Model),
+    DeepseekV3(DeepseekV3Model),
+}
+
+impl LanguageModel {
+    /// `model_type` values this build can run.
+    pub const SUPPORTED_TYPES: &'static [&'static str] = &["qwen3", "qwen3_5", "qwen3_5_text", "deepseek_v3"];
+
+    pub fn load(dir: &Path, base: &BaseConfiguration, config_json: &serde_json::Value) -> Result<LanguageModel, LlmError> {
+        let model = match base.model_type.as_str() {
+            "qwen3" => LanguageModel::Qwen3(Qwen3Model::load(dir, base, config_json)?),
+            "qwen3_5" | "qwen3_5_text" => LanguageModel::Qwen35(Qwen35Model::load(dir, base, config_json)?),
+            "deepseek_v3" => LanguageModel::DeepseekV3(DeepseekV3Model::load(dir, base, config_json)?),
+            other => return Err(LlmError::Config(format!("Unsupported model type: {other}"))),
+        };
+        Ok(model)
+    }
+
+    /// `config.json` `model_type` family (`"qwen3"`, `"qwen3_5"`, `"deepseek_v3"`).
+    pub fn model_type(&self) -> &'static str {
+        match self {
+            LanguageModel::Qwen3(_) => "qwen3",
+            LanguageModel::Qwen35(_) => "qwen3_5",
+            LanguageModel::DeepseekV3(_) => "deepseek_v3",
+        }
+    }
+
+    pub fn num_layers(&self) -> usize {
+        match self {
+            LanguageModel::Qwen3(m) => m.num_layers(),
+            LanguageModel::Qwen35(m) => m.num_layers(),
+            LanguageModel::DeepseekV3(m) => m.num_layers(),
+        }
+    }
+
+    /// Width of the output logits (`config.json` `vocab_size`).
+    pub fn vocab_size(&self) -> i32 {
+        match self {
+            LanguageModel::Qwen3(m) => m.configuration.vocabulary_size,
+            LanguageModel::Qwen35(m) => m.configuration.vocab_size,
+            LanguageModel::DeepseekV3(m) => m.configuration.vocab_size,
+        }
+    }
+
+    /// `model.newCache(parameters:)` without `maxKVSize`.
+    pub fn new_cache(&self) -> PromptCache {
+        match self {
+            LanguageModel::Qwen3(m) => PromptCache::new(m.num_layers()),
+            LanguageModel::Qwen35(m) => m.new_cache(),
+            LanguageModel::DeepseekV3(m) => m.new_cache(),
+        }
+    }
+
+    /// `callAsFunction(inputs [B, L], cache:)` → logits [B, L, vocab].
+    pub fn forward(&self, inputs: &Array, cache: &mut PromptCache) -> MlxResult<Array> {
+        if cache.layers.len() != self.num_layers() {
+            return Err(ember_mlx::Error(format!(
+                "PromptCache has {} layers, model has {}",
+                cache.layers.len(),
+                self.num_layers()
+            )));
+        }
+        match self {
+            LanguageModel::Qwen3(m) => m.forward(inputs, cache),
+            LanguageModel::Qwen35(m) => m.forward(inputs, cache),
+            LanguageModel::DeepseekV3(m) => m.forward(inputs, cache),
+        }
+    }
+}
+
+/// Every `*.safetensors` of `dir` (sorted, merged) — lazily mapped; nothing is read until a
+/// tensor is evaluated, so dropped entries (vision towers, MTP heads) cost no memory.
+pub(crate) fn load_weight_files(dir: &Path) -> Result<HashMap<String, Array>, LlmError> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "safetensors"))
+        .collect();
+    files.sort();
+    let mut map = HashMap::new();
+    for f in &files {
+        for (k, v) in ember_mlx::io::load_safetensors(f)? {
+            map.insert(k, v);
+        }
+    }
+    Ok(map)
+}
 
 /// `Linear` / `QuantizedLinear` (no bias in Qwen3; bias kept for completeness).
 pub(crate) enum Linear {
@@ -15,7 +114,7 @@ pub(crate) enum Linear {
 }
 
 impl Linear {
-    fn forward(&self, x: &Array) -> MlxResult<Array> {
+    pub(crate) fn forward(&self, x: &Array) -> MlxResult<Array> {
         match self {
             Linear::Dense { weight, bias } => {
                 let y = matmul_t(x, weight)?;
@@ -34,7 +133,24 @@ impl Linear {
         }
     }
 
-    fn arrays(&self) -> Vec<&Array> {
+    /// MLX-LM `MultiLinear` / `QuantizedMultiLinear` (weight `[heads, out, in]`):
+    /// `x @ W.swapaxes(-1, -2)` when `transpose`, else `x @ W`.
+    pub(crate) fn multi(&self, x: &Array, transpose: bool) -> MlxResult<Array> {
+        match self {
+            Linear::Dense { weight, .. } => {
+                if transpose {
+                    ops::matmul(x, &ops::swapaxes(weight, -1, -2)?)
+                } else {
+                    ops::matmul(x, weight)
+                }
+            }
+            Linear::Quantized { weight, scales, biases, group_size, bits, mode, .. } => {
+                ops::quantized_matmul(x, weight, scales, biases.as_ref(), transpose, *group_size, *bits, mode)
+            }
+        }
+    }
+
+    pub(crate) fn arrays(&self) -> Vec<&Array> {
         match self {
             Linear::Dense { weight, bias } => std::iter::once(weight).chain(bias.iter()).collect(),
             Linear::Quantized { weight, scales, biases, bias, .. } => {
@@ -45,7 +161,7 @@ impl Linear {
 }
 
 /// `matmul(x, weight.T)` (MLXNN `Linear` without bias).
-fn matmul_t(x: &Array, w: &Array) -> MlxResult<Array> {
+pub(crate) fn matmul_t(x: &Array, w: &Array) -> MlxResult<Array> {
     let wt = ops::transpose(w, &[1, 0])?;
     ops::matmul(x, &wt)
 }
@@ -58,7 +174,7 @@ pub(crate) enum Embedding {
 
 impl Embedding {
     /// `callAsFunction(x)`: flatten ids, gather rows (dequantize), reshape to `shape + [-1]`.
-    fn forward(&self, ids: &Array) -> MlxResult<Array> {
+    pub(crate) fn forward(&self, ids: &Array) -> MlxResult<Array> {
         let mut s = ids.shape();
         let flat = ops::flatten(ids)?;
         let out = match self {
@@ -75,7 +191,7 @@ impl Embedding {
     }
 
     /// `asLinear(x)` (tied head).
-    fn as_linear(&self, x: &Array) -> MlxResult<Array> {
+    pub(crate) fn as_linear(&self, x: &Array) -> MlxResult<Array> {
         match self {
             Embedding::Dense { weight } => matmul_t(x, weight),
             Embedding::Quantized { weight, scales, biases, group_size, bits, mode } => {
@@ -84,7 +200,7 @@ impl Embedding {
         }
     }
 
-    fn arrays(&self) -> Vec<&Array> {
+    pub(crate) fn arrays(&self) -> Vec<&Array> {
         match self {
             Embedding::Dense { weight } => vec![weight],
             Embedding::Quantized { weight, scales, biases, .. } => [weight, scales].into_iter().chain(biases.iter()).collect(),
@@ -124,16 +240,27 @@ pub struct Qwen3Model {
     scale: f32,
 }
 
-struct WeightMap {
-    map: HashMap<String, Array>,
+pub(crate) struct WeightMap {
+    pub(crate) map: HashMap<String, Array>,
 }
 
 impl WeightMap {
-    fn take(&mut self, key: &str) -> Result<Array, LlmError> {
+    pub(crate) fn take(&mut self, key: &str) -> Result<Array, LlmError> {
         self.map.remove(key).ok_or_else(|| LlmError::Config(format!("missing weight {key}")))
     }
 
-    fn linear(&mut self, path: &str, base: &BaseConfiguration) -> Result<Linear, LlmError> {
+    /// `update(parameters:verify: [.all])`: weights the model does not consume are an error.
+    pub(crate) fn finish(self, model: &str) -> Result<(), LlmError> {
+        if self.map.is_empty() {
+            return Ok(());
+        }
+        let mut keys: Vec<&String> = self.map.keys().collect();
+        keys.sort();
+        keys.truncate(20);
+        Err(LlmError::Config(format!("Unhandled keys {keys:?} in {model}")))
+    }
+
+    pub(crate) fn linear(&mut self, path: &str, base: &BaseConfiguration) -> Result<Linear, LlmError> {
         let weight = self.take(&format!("{path}.weight"))?;
         let bias = self.map.remove(&format!("{path}.bias"));
         if self.map.contains_key(&format!("{path}.scales"))
@@ -152,7 +279,7 @@ impl WeightMap {
         Ok(Linear::Dense { weight, bias })
     }
 
-    fn embedding(&mut self, path: &str, base: &BaseConfiguration) -> Result<Embedding, LlmError> {
+    pub(crate) fn embedding(&mut self, path: &str, base: &BaseConfiguration) -> Result<Embedding, LlmError> {
         let weight = self.take(&format!("{path}.weight"))?;
         if self.map.contains_key(&format!("{path}.scales"))
             && let Some(q) = base.quantization_for(path)
@@ -177,18 +304,7 @@ impl Qwen3Model {
             return Err(LlmError::Config(format!("Unsupported model type: {}", base.model_type)));
         }
         let cfg = Qwen3Configuration::parse(config_json)?;
-        let mut files: Vec<_> = std::fs::read_dir(dir)?
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "safetensors"))
-            .collect();
-        files.sort();
-        let mut map = HashMap::new();
-        for f in &files {
-            for (k, v) in ember_mlx::io::load_safetensors(f)? {
-                map.insert(k, v);
-            }
-        }
+        let mut map = load_weight_files(dir)?;
         // Qwen3Model.sanitize: tied embeddings drop lm_head.weight.
         if cfg.tie_word_embeddings {
             map.remove("lm_head.weight");

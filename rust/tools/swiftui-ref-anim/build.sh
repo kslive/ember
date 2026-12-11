@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Animation ground truth (T27): compiles the ORIGINAL DesignSystem, Settings/Onboarding/What's New, Sidebar,
-# HomeIdleView, RecordingView and LiveOverlay sources (with the same shims/patches as swiftui-ref-settings,
+# HomeIdleView, RecordingView, LiveOverlay and Meetings (MeetingDetailsView & co.) sources (with the same shims/patches as swiftui-ref-settings,
 # swiftui-ref-shell and swiftui-ref-overlay) plus the scenario driver in Sources/. Capture with run.sh.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,6 +59,11 @@ swiftc -O -parse-as-library -suppress-warnings -I "$MOD" -L "$MOD" \
     "$NATIVE/App/Sources/LiveOverlay.swift" \
     "$NATIVE/Modules/Features/Recording/Sources/HomeIdleView.swift" \
     "$NATIVE/Modules/Features/Recording/Sources/RecordingView.swift" \
+    "$NATIVE/Modules/Features/Meetings/Sources/MeetingDetailsView.swift" \
+    "$NATIVE/Modules/Features/Meetings/Sources/SummaryEditorModel.swift" \
+    "$NATIVE/Modules/Features/Meetings/Sources/SummaryWebEditor.swift" \
+    "$NATIVE/Modules/Features/Meetings/Sources/SummarySkeleton.swift" \
+    "$TOOLS/swiftui-ref-meeting/Sources/BundleShim.swift" \
     "$TOOLS/swiftui-ref/Sources/Fonts.swift" \
     "$TOOLS/swiftui-ref-settings/Sources/Fixtures.swift" \
     "$TOOLS/swiftui-ref-overlay/Sources/Stubs.swift" \

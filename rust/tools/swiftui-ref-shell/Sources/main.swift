@@ -74,7 +74,10 @@ struct Err: Error, CustomStringConvertible {
             AccentPreset.current = AccentPreset.preset(id: "ember")
             let dir = URL(fileURLWithPath: args[2])
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            runTimeline(dir: dir, lang: args.count > 3 && args[3] == "en" ? .en : .ru)
+            let which = args.count > 3 ? args[3] : "all"
+            for name in which == "all" ? ["silence", "reveal", "final", "overflow"] : [which] {
+                runTimeline(dir: dir, name: name)
+            }
             return
         }
         guard args.count >= 3, args[1] == "render" else {

@@ -3,8 +3,8 @@
 #
 #   scripts/mem-bench.sh [--app <Ember RS.app>] [--out <dir>] [--scenarios idle,meetings,cycles]
 #                        [--summary mock|local] [--asr tinyasr|gigaam] [--cycles N] [--visible]
-#                        [--stacks] [--swift] [--hold]
-#   scenarios: idle, meetings, routes, cycles
+#                        [--stacks] [--swift] [--hold] [--data <AppSupport dir>] [--audio <mic.wav|sys.wav>]
+#   scenarios: idle, meetings, routes, cycles, soak
 #
 # Every scenario launches a fresh, hidden (`open -n -g -j`) instance of --app (default: a copy of
 # dist/dev/Ember RS.app made under --out) in an isolated home (CFFIXED_USER_HOME + HOME) and the
@@ -13,6 +13,9 @@
 #   meetings  opens the 5 newest meetings with a summary (summary editor = WKWebView) one after
 #             another, sampled on the 5th, then back to Home, sampled 30 s later.
 #   routes    route switches (Home ↔ Settings ↔ meeting details): main-thread / process CPU per switch.
+#   soak      ≥ 2 h of use: --cycles N (default 30) × (record 2–5 min of synthetic audio at 4× →
+#             transcribe → summarize → open 2 meetings → Settings → Home → 160 s idle); samples
+#             start/c10/c20/c30…/end, the 4 Hz timeline gives the curve (soak/curve.tsv, every 30 s).
 #   cycles    N × (record synthetic audio → stop → transcribe → summarize), sampled 30 s after each
 #             cycle; a 4 Hz sampler records the peak of the transcription and summary phases.
 # The isolated home gets a consistent copy of the dev data (~/Library/Application Support/Ember RS:
@@ -35,7 +38,7 @@ cd "$(dirname "$0")/.."                       # → rust/
 RUST_ROOT="$(pwd)"
 LAB=/Users/kslff/ember-rs-lab
 APP=""; OUT=""; SCENARIOS="idle,meetings,cycles"; SUMMARY=mock; ASR=tinyasr; CYCLES=3
-VISIBLE=0; STACKS=0; SWIFT=0; HOLD=0
+VISIBLE=0; STACKS=0; SWIFT=0; HOLD=0; DATA_ARG=""; AUDIO_ARG=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --app) APP="$2"; shift 2 ;;
@@ -48,6 +51,8 @@ while [ $# -gt 0 ]; do
     --stacks) STACKS=1; shift ;;
     --swift) SWIFT=1; shift ;;
     --hold) HOLD=1; shift ;;
+    --data) DATA_ARG="$2"; shift 2 ;;
+    --audio) AUDIO_ARG="$2"; shift 2 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -59,17 +64,18 @@ if [ -z "$APP" ]; then
   ditto "$RUST_ROOT/dist/dev/Ember RS.app" "$OUT/Ember RS.app"
   APP="$OUT/Ember RS.app"
 fi
-APP="$(cd "$APP" && pwd)"
+APP="$(cd "$APP" && pwd -P)"   # physical path: what the process table shows
 BIN="$APP/Contents/MacOS/Ember RS"
 [ -x "$BIN" ] || { echo "no app binary at $BIN" >&2; exit 2; }
 case "$SUMMARY" in mock|local) ;; *) echo "--summary must be mock or local" >&2; exit 2 ;; esac
 case "$ASR" in tinyasr) ASR_ID=tinyasr-en-ru-uk ;; gigaam) ASR_ID=gigaam-v3-rnnt ;; *) echo "--asr must be tinyasr or gigaam" >&2; exit 2 ;; esac
 
-DATA="$HOME/Library/Application Support/Ember RS"
+DATA="${DATA_ARG:-$HOME/Library/Application Support/Ember RS}"
 ASR_LAB="$LAB/Transcription/appsupport/models"
 MLX_LAB="$LAB/EvalMLStack/models"
 MIC_WAV="$LAB/Transcription/audio/ru16.wav"
 SYS_WAV="$LAB/Transcription/audio/long_ru.wav"
+if [ -n "$AUDIO_ARG" ]; then MIC_WAV="${AUDIO_ARG%%|*}"; SYS_WAV="${AUDIO_ARG##*|}"; fi
 SUITE="com.kslff.ember.rs.MemoryOpt-bench"
 
 # ---------------------------------------------------------------------------------------------
@@ -268,7 +274,7 @@ run_scenario() {   # $1 = name, $2 = dev actions, then label:leaks pairs to snap
   prepare_home "$home"
   local env=(--env "CFFIXED_USER_HOME=$home" --env "HOME=$home" --env "EMBER_DEFAULTS_SUITE=$SUITE" --env EMBER_NO_PROMPTS=1
              --env "EMBER_BENCH_MARKS=$dir/marks.txt" --env "EMBER_DEV_ACTIONS=$actions")
-  if [ "$scn" = cycles ]; then
+  if [ "$scn" = cycles ] || [ "$scn" = soak ]; then
     env+=(--env "EMBER_BENCH_AUDIO=$MIC_WAV|$SYS_WAV")
     if [ "$SUMMARY" = mock ]; then
       rm -f "$dir/mock.port"
@@ -313,7 +319,8 @@ for scn in "${LIST[@]}"; do
   # One Ember RS copy machine-wide: every launch (one scenario = one app copy) runs under the
   # shared launch lock other agents' runs take too.
   if [ -z "${EMBER_BENCH_LOCKED:-}" ]; then
-    flags=(--app "$APP" --out "$OUT" --scenarios "$scn" --summary "$SUMMARY" --asr "$ASR" --cycles "$CYCLES")
+    flags=(--app "$APP" --out "$OUT" --scenarios "$scn" --summary "$SUMMARY" --asr "$ASR" --cycles "$CYCLES"
+           --data "$DATA" --audio "$MIC_WAV|$SYS_WAV")
     [ "$VISIBLE" = 1 ] && flags+=(--visible)
     [ "$STACKS" = 1 ] && flags+=(--stacks)
     [ "$HOLD" = 1 ] && flags+=(--hold)
@@ -336,6 +343,33 @@ for scn in "${LIST[@]}"; do
         specs+=("c$i-idle30:$leak")
       done
       MARK_TIMEOUT=1200 run_scenario cycles "$script;wait:900" "${specs[@]}" ;;
+    soak)
+      script="route:home;wait:30;mark:start;wait:20"
+      specs=("start:0")
+      for i in $(seq "$CYCLES"); do
+        rec=$(( 30 + (i * 17) % 46 ))      # 30–75 s at 4× = 2–5 min of audio
+        script+=";record:start;wait:$rec;record:stop;wait:idle;wait:15"
+        script+=";open:$(( (2 * i) % 20 ));wait:5;open:$(( (2 * i + 1) % 20 ));wait:5;route:settings;wait:5;route:home;wait:160"
+        if [ $(( i % 10 )) = 0 ] || [ "$i" = "$CYCLES" ]; then
+          script+=";mark:c$i"
+          final=0; [ "$i" = "$CYCLES" ] && final=1
+          specs+=("c$i:$final")
+        fi
+      done
+      MARK_TIMEOUT=5400 run_scenario soak "$script;wait:900" "${specs[@]}"
+      python3 - "$OUT/soak/timeline.tsv" > "$OUT/soak/curve.tsv" <<'PY'
+import sys
+rows = [l.split("\t") for l in open(sys.argv[1]).read().splitlines()[1:]]
+rows = [(float(r[0]), float(r[1]), float(r[2])) for r in rows if len(r) >= 3]
+print("min\tapp_mb\thelpers_mb")
+t0, nxt = rows[0][0], rows[0][0]
+for t, a, h in rows:
+    if t >= nxt:
+        print(f"{(t - t0) / 60:.1f}\t{a:.1f}\t{h:.1f}")
+        nxt += 30
+print(f"peak\t{max(a for _, a, _ in rows):.1f}\t{max(h for *_, h in rows):.1f}")
+PY
+      ;;
     routes)
       # Main-thread / process CPU per route switch (phase-peaks.tsv): each phase is 4 s after a switch.
       run_scenario routes "route:home;wait:8;mark:idle;wait:4;mark:to-settings;route:settings;wait:4;mark:to-home;route:home;wait:4;mark:to-meeting;open:0;wait:4;mark:to-meeting2;open:1;wait:4;mark:to-home2;route:home;wait:4;mark:to-settings2;route:settings;wait:4;mark:to-meeting3;open:2;wait:4;mark:end;wait:900" \

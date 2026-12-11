@@ -130,7 +130,14 @@ impl EmberModelCard {
         )
     }
 
+    /// `switch state` (EmberModelCard.swift:112-190): each case is its own branch identity, so a
+    /// state change swaps the control (with its `.transition`) instead of morphing it.
     fn right_control(&self) -> View {
+        let branch = self.state.key().0;
+        self.right_control_case().branch(branch)
+    }
+
+    fn right_control_case(&self) -> View {
         let action = self.on_action.clone();
         let act = move || action();
         match self.state {
@@ -206,10 +213,9 @@ impl IntoView for EmberModelCard {
             vec![Text::new(self.name.as_str()).font(EmberType::semibold(15.0)).tracking(-0.15).foreground(EmberColor::TEXT).into_view()];
         if let Some(badge) = &self.badge {
             title_row.push(
+                // Ember 2.0: sentence case like the rest of the 2.0 copy (1.7.1: mono 9.5 caps).
                 Text::new(badge.as_str())
-                    .font(EmberType::mono(9.5))
-                    .tracking(0.76)
-                    .text_case(Some(TextCase::Uppercase))
+                    .font(EmberType::medium(11.0))
                     .foreground(EmberColor::accent_text())
                     .padding_edges(Edges::HORIZONTAL, 8.0)
                     .padding_edges(Edges::VERTICAL, 3.0)

@@ -284,7 +284,7 @@ Entitlements file (dev builds): sandbox false, `device.audio-input`, `device.mic
 Goal: every installed native Ember 1.3.0…1.7.1 auto-updates to the Rust build, keeps all data/settings/models, and the Rust build keeps receiving updates.
 
 **Release object (GitHub `kslive/ember`)**
-1. Tag `v<MAJOR.MINOR.PATCH>` strictly greater than 1.7.1 by §5.3 numeric compare (e.g. `v1.8.0`; never rely on a `-suffix` to order — it is ignored). `prerelease: false`, published (not draft). Must be within the newest 20 releases.
+1. Tag `v<MAJOR.MINOR.PATCH>` strictly greater than 1.7.1 by §5.3 numeric compare (e.g. `v2.0.0`; never rely on a `-suffix` to order — it is ignored). `prerelease: false`, published (not draft). Must be within the newest 20 releases.
 2. Exactly one asset ending in `.zip` (case-insensitive) — the app zip — or at minimum the app zip must be the **first** `.zip` in the asset list (upload it first). Never attach other `*.zip` (e.g. model/tool archives) — old clients would pick them. Same for `.sha256`: the first `*.sha256` asset must be the app zip's checksum. Recommended names unchanged: `Ember-<v>.zip`, `Ember-<v>.zip.sha256` (content: 64 lowercase hex + `\n`).
 3. Also put `SHA256: <hex>` after a final `---` line in the body (fallback + footer stripping for What's New). Body trilingual with `## 🇬🇧 English — …`, `## 🇷🇺 Русский — …`, `## 🇨🇳 中文 — …` headings for What's New.
 4. Do not delete/rename the v1.7.1 asset `ember-tinyasr-macos-arm64` (hard-coded download URL in 1.7.x `TinyASR.swift:20`).
@@ -306,7 +306,7 @@ Goal: every installed native Ember 1.3.0…1.7.1 auto-updates to the Rust build,
 14. Read every key of §3 with identical defaults and fallback rules; write with identical types (Date for `lastCheck`!). Respect one-shot flags (`ember.launchAtLoginDefaulted`, `ember.purgedDemo`, `ember.seededStarterTemplates.v1`, template language/version) so the Rust app doesn't re-register login items, re-seed deleted templates, etc. Keep `templatesVersion` semantics (bump only when built-in text changes; Rust build with the same texts keeps 5).
 15. Secrets: decrypt `<AS>/Secrets/deepseek-api-key` with §4 exactly; keep the keychain migration path for users jumping from ≤1.5.0 (service `com.kslff.ember`, account `deepseek-api-key`) and the tombstone semantics.
 16. Models: keep all model paths of §1 byte-for-byte (`<AS>/models/{gigaam,tinyasr,argmaxinc/whisperkit-coreml}/…`, `~/Library/Caches/models/<repo>`); TinyASR "installed" detection must still accept the files 1.7.1 placed (same size constants or a migration that re-verifies by hash rather than forcing a re-download).
-17. Updater state hand-off: on first launch clear `pending.*` if `pending.version == current`; run `selfHeal` (`.bak`/`.new`); honor a `pending.path` left by Swift only if it points to an existing bundle; handle What's New for the new version (onboarded=true, `lastAnnounced` ≠ current → fetch tag notes).
+17. Updater state hand-off: on first launch clear `pending.*` if `pending.version == current`; run `selfHeal` (`.bak`/`.new`); honor a `pending.path` left by Swift only if it points to an existing bundle; handle What's New for the new version (onboarded=true, `lastAnnounced` ≠ current → fetch tag notes; first 2.x after 1.x → the built-in 2.0 showcase instead, no fetch — `UpdateLogic::whats_new_plan`).
 18. Login item: `SMAppService.mainApp` status carries over (BTM entry keyed by bundle id/path) — do not register again unless `ember.launchAtLoginDefaulted` is absent.
 
 **Rust updater must keep the chain alive**

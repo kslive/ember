@@ -18,3 +18,6 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 fancy-regex = "0.14"
 sha2 = "0.10"
+
+[dev-dependencies]
+libc = "0.2"

@@ -3,9 +3,9 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-# Marketing version of the Rust build (CFBundleShortVersionString). The release version is decided at
-# release time and must be > 1.7.1 (OTA contract, docs/rust-port/PLAN.md §4).
-version = "1.8.0"
+# Marketing version of the Rust build (CFBundleShortVersionString). Must stay > 1.7.1 (OTA contract,
+# docs/rust-port/PLAN.md §4); the first 2.x launch after 1.x shows the 2.0 showcase.
+version = "2.0.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -115,7 +115,6 @@ objc2-core-audio = "0.3"
 objc2-core-audio-types = "0.3"
 objc2-audio-toolbox = "0.3"
 objc2-avf-audio = "0.3"
-objc2-core-ml = "0.3"
 objc2-event-kit = { version = "0.3", default-features = false, features = [
     "std", "bitflags", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes",
 ] }

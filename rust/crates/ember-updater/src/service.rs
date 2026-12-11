@@ -12,7 +12,7 @@ use ember_platform::http::CancelToken;
 
 use crate::engine::{self, UpdateEngine};
 use crate::host::UpdaterHost;
-use crate::logic::{UpdateChannel, UpdateError, UpdateLogic, UpdateRelease, UpdaterPhase};
+use crate::logic::{UpdateChannel, UpdateError, UpdateLogic, UpdateRelease, UpdaterPhase, WhatsNewPlan};
 
 /// `UserDefaults` keys (`UpdaterService.swift:252-258` + `notifyAvailable`).
 pub mod keys {
@@ -32,11 +32,13 @@ pub mod keys {
     pub const ONBOARDED: &str = "ember.onboarded";
 }
 
-/// "What's new" payload: release body of the version the user just updated INTO.
+/// "What's new" payload of the version the user just updated INTO: its release body, or the
+/// built-in 2.0 showcase (`showcase`, empty `body`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WhatsNew {
     pub version: String,
     pub body: String,
+    pub showcase: bool,
 }
 
 /// `@Published` changes.
@@ -181,27 +183,25 @@ impl UpdaterService {
         self.inner.host.date(keys::LAST_CHECK)
     }
 
-    /// One-time "What's new" (`:67-88`). Blocking (runs on a worker thread from `new`).
+    /// One-time "What's new" (`:67-88`, [`UpdateLogic::whats_new_plan`]). Blocking (runs on a
+    /// worker thread from `new`).
     fn maybe_load_whats_new(&self) {
         let host = &self.inner.host;
         let current = host.current_version();
-        if !host.bool(keys::ONBOARDED).unwrap_or(false) {
-            host.set_string(keys::LAST_ANNOUNCED, &current);
-            return;
-        }
-        if host.string(keys::LAST_ANNOUNCED).as_deref() == Some(current.as_str()) {
-            return;
-        }
-        match self.inner.engine.notes(&current) {
-            Ok(Some(body)) if !body.trim().is_empty() => {
-                let wn = WhatsNew { version: current, body };
-                let mut st = self.lock();
-                st.whats_new = Some(wn.clone());
-                (self.inner.sink)(UpdaterEvent::WhatsNew(Some(wn)));
-            }
-            Ok(_) => host.set_string(keys::LAST_ANNOUNCED, &current),
-            Err(_) => {} // network hiccup — retry on a future launch
-        }
+        let body = match UpdateLogic::whats_new_plan(host.bool(keys::ONBOARDED).unwrap_or(false), host.string(keys::LAST_ANNOUNCED).as_deref(), &current) {
+            WhatsNewPlan::MarkAnnounced => return host.set_string(keys::LAST_ANNOUNCED, &current),
+            WhatsNewPlan::Nothing => return,
+            WhatsNewPlan::Showcase => None,
+            WhatsNewPlan::FetchNotes => match self.inner.engine.notes(&current) {
+                Ok(Some(body)) if !body.trim().is_empty() => Some(body),
+                Ok(_) => return host.set_string(keys::LAST_ANNOUNCED, &current),
+                Err(_) => return, // network hiccup — retry on a future launch
+            },
+        };
+        let wn = WhatsNew { version: current, showcase: body.is_none(), body: body.unwrap_or_default() };
+        let mut st = self.lock();
+        st.whats_new = Some(wn.clone());
+        (self.inner.sink)(UpdaterEvent::WhatsNew(Some(wn)));
     }
 
     /// Button `whatsnew.ok` / backdrop tap.

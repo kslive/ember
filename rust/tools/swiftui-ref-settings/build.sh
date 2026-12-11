@@ -7,7 +7,7 @@
 # The only source change is a mechanical patch on COPIES (in $OUT/patched): `@State` initial values read a
 # fixture global (ImageRenderer/hosting cannot click tabs), and the platform enums CalendarTitles /
 # LaunchAtLogin / SettingsStore.deepseekKey are redirected to fixtures (no EventKit / SMAppService / secret
-# store access). Render with `run.sh` (scratch CFFIXED_USER_HOME: the real Core TemplateStore seeds files).
+# store access), and the onboarding language list is Ember 2.0's [ru, en] (Chinese removed). Render with `run.sh` (scratch CFFIXED_USER_HOME: the real Core TemplateStore seeds files).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
@@ -39,6 +39,7 @@ sed -e 's/@State private var tab: Tab = \.general/@State private var tab: Tab = 
     -e 's/SettingsStore\.setDeepseekKey(/FixtureSecrets.setDeepseekKey(/g' \
     "$NATIVE/Modules/Features/Settings/Sources/SettingsView.swift" > "$PATCHED/SettingsView.swift"
 sed -e 's/@State private var step: Step = \.language/@State private var step: Step = Step(fixture: SettingsFixture.onboardingStep)/' \
+    -e 's/private let langOrder = OnboardingLogic.langOrder/private let langOrder: [AppLanguage] = [.ru, .en]/' \
     "$NATIVE/Modules/Features/Onboarding/Sources/OnboardingView.swift" > "$PATCHED/OnboardingView.swift"
 cp "$NATIVE/App/Sources/WhatsNewView.swift" "$PATCHED/WhatsNewView.swift"
 for f in SettingsView OnboardingView; do

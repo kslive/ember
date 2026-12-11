@@ -10,12 +10,12 @@ fn prefix2(code: &str) -> String {
 
 /// `SummaryPrompts.languageName` (SP:14-25). The `default` branch mirrors
 /// `Locale(identifier: "en").localizedString(forLanguageCode:) ?? "English"` with
-/// an ISO-639-1 table (only reachable for app languages outside ru/en/zh).
+/// an ISO-639-1 table (only reachable for app languages outside ru/en). 1.7.1's zh prompts
+/// are gone with the language (Ember 2.0).
 pub fn language_name(code: &str) -> String {
     let p = prefix2(code);
     let name = match p.as_str() {
         "ru" => "Russian",
-        "zh" => "Chinese",
         "en" => "English",
         "es" => "Spanish",
         "de" => "German",
@@ -73,7 +73,6 @@ fn iso639_english_name(code: &str) -> Option<&'static str> {
 pub fn system(language: &str) -> String {
     match prefix2(language).as_str() {
         "ru" => g::SYSTEM_RU.to_string(),
-        "zh" => g::SYSTEM_ZH.to_string(),
         "en" => g::SYSTEM_EN.to_string(),
         _ => g::SYSTEM_GENERIC.replace("{name}", &language_name(language)),
     }
@@ -86,43 +85,21 @@ pub fn user_plain(transcript: &str, language: &str) -> String {
 
 /// `SummaryPrompts.user(transcript:facts:roster:numbers:language:)` (SP:44-67).
 pub fn user(transcript: &str, facts: &str, roster: &[String], numbers: &[String], language: &str) -> String {
-    let p = prefix2(language);
-    let is_ru = p == "ru";
-    let is_zh = p == "zh";
+    let is_ru = prefix2(language) == "ru";
     let mut parts: Vec<String> = Vec::new();
-    let head = if is_ru {
-        "Транскрипт встречи:"
-    } else if is_zh {
-        "会议记录："
-    } else {
-        "Meeting transcript:"
-    };
+    let head = if is_ru { "Транскрипт встречи:" } else { "Meeting transcript:" };
     parts.push(format!("{head}\n\n{transcript}"));
     if !roster.is_empty() {
-        let title = if is_ru {
-            "Участники (метки в транскрипте):"
-        } else if is_zh {
-            "参与者（记录中的标签）："
-        } else {
-            "Participants (labels in the transcript):"
-        };
+        let title = if is_ru { "Участники (метки в транскрипте):" } else { "Participants (labels in the transcript):" };
         parts.push(format!("{title} {}", roster.join(", ")));
     }
     if !numbers.is_empty() {
-        let title = if is_ru {
-            "Дословно прозвучавшие числа/сроки:"
-        } else if is_zh {
-            "记录中出现的数字/期限："
-        } else {
-            "Numbers/estimates heard verbatim:"
-        };
+        let title = if is_ru { "Дословно прозвучавшие числа/сроки:" } else { "Numbers/estimates heard verbatim:" };
         parts.push(format!("{title} {}", numbers.join("; ")));
     }
     if !facts.is_empty() {
         let title = if is_ru {
             "Проверенные факты из встречи — опирайся на них, вплетай в текст; вне этого списка и транскрипта ничего не выдумывай:"
-        } else if is_zh {
-            "会议中经核实的事实——请依据它们并织入正文；不要编造列表和记录之外的内容："
         } else {
             "Verified facts from the meeting — rely on them and weave them into the prose; invent nothing beyond this list and the transcript:"
         };
@@ -135,7 +112,6 @@ pub fn user(transcript: &str, facts: &str, roster: &[String], numbers: &[String]
 pub fn chunk_system(language: &str) -> String {
     match prefix2(language).as_str() {
         "ru" => format!("Это ФРАГМЕНТ длинного транскрипта встречи. {}", g::FACTS_RULES_RU),
-        "zh" => format!("这是会议长记录的一个片段。{}", g::FACTS_RULES_ZH),
         "en" => format!("This is a PART of a long meeting transcript. {}", g::FACTS_RULES_EN),
         _ => format!(
             "This is a PART of a long meeting transcript. {} Write in {}.",
@@ -149,7 +125,6 @@ pub fn chunk_system(language: &str) -> String {
 pub fn facts_system(language: &str) -> String {
     match prefix2(language).as_str() {
         "ru" => g::FACTS_RULES_RU.to_string(),
-        "zh" => g::FACTS_RULES_ZH.to_string(),
         "en" => g::FACTS_RULES_EN.to_string(),
         _ => format!("{} Write in {}.", g::FACTS_RULES_EN, language_name(language)),
     }
@@ -185,7 +160,7 @@ mod tests {
     #[test]
     fn facts_and_chunk() {
         assert!(facts_system("fr").ends_with("Write in English. Write in French."));
-        assert!(chunk_system("zh").starts_with("这是会议长记录的一个片段。用「- 」"));
+        assert!(chunk_system("en").starts_with("This is a PART of a long meeting transcript. "));
         assert!(chunk_system("ru").starts_with("Это ФРАГМЕНТ длинного транскрипта встречи. Выпиши"));
     }
 
@@ -210,11 +185,6 @@ mod tests {
         }
         assert!(!en.contains("## Participants"));
         assert!(en.contains("Meeting"));
-        let zh = system("zh");
-        for m in ["# ", "> [!tip]", "## 后续步骤", "散文", "禁止使用列表"] {
-            assert!(zh.contains(m), "{m}");
-        }
-        assert!(!zh.contains("## 参会者"));
     }
 
     #[test]
@@ -222,14 +192,13 @@ mod tests {
         let u = user_plain("ALPHA-TOKEN", "ru");
         assert!(u.contains("ALPHA-TOKEN") && u.contains("Транскрипт"));
         assert!(user_plain("T", "ru").contains("Транскрипт встречи"));
-        assert!(user_plain("T", "zh").contains("会议记录"));
         assert!(user_plain("T", "en").contains("Meeting transcript"));
         assert!(user_plain("ALPHA-TOKEN", "fr").contains("ALPHA-TOKEN"));
     }
 
     #[test]
     fn language_names() {
-        for (c, n) in [("ru", "Russian"), ("en", "English"), ("zh", "Chinese"), ("es", "Spanish"), ("de", "German"), ("fr", "French")] {
+        for (c, n) in [("ru", "Russian"), ("en", "English"), ("es", "Spanish"), ("de", "German"), ("fr", "French")] {
             assert_eq!(language_name(c), n);
         }
     }

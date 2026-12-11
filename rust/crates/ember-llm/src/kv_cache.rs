@@ -257,33 +257,63 @@ impl QuantizedKVCache {
     }
 }
 
+/// mlx-lm `ArraysCache(size=2)` of a Gated DeltaNet layer: `[conv_state, ssm_state]`, plus the
+/// token count (`advance`). Recurrent state cannot be rewound, so it is not trimmable.
+#[derive(Debug, Default)]
+pub struct ArraysCache {
+    /// Last `kernel - 1` conv inputs `[B, K-1, conv_dim]`.
+    pub conv_state: Option<Array>,
+    /// Recurrent state `[B, Hv, Dv, Dk]` (float32).
+    pub ssm_state: Option<Array>,
+    pub offset: i32,
+}
+
+impl ArraysCache {
+    pub fn inner_state(&self) -> Vec<&Array> {
+        self.conv_state.iter().chain(self.ssm_state.iter()).collect()
+    }
+}
+
 /// One layer's cache.
 #[derive(Debug)]
 pub enum KVCache {
     Simple(KVCacheSimple),
     Quantized(QuantizedKVCache),
+    /// Multi-head latent attention (DeepSeek-V3): `KVCacheSimple` holding the compressed latent
+    /// (`[B, 1, T, kv_lora_rank]`) as keys and the rotary key part (`[B, 1, T, rope_dim]`) as
+    /// values. Never KV-quantized (mlx-lm's MLA reads it directly; it is already ~5× smaller).
+    Latent(KVCacheSimple),
+    /// Linear-attention (Gated DeltaNet) state.
+    Arrays(ArraysCache),
 }
 
 impl KVCache {
     pub fn offset(&self) -> i32 {
         match self {
-            KVCache::Simple(c) => c.offset,
+            KVCache::Simple(c) | KVCache::Latent(c) => c.offset,
             KVCache::Quantized(c) => c.offset,
+            KVCache::Arrays(c) => c.offset,
         }
     }
 
     pub fn inner_state(&self) -> Vec<&Array> {
         match self {
-            KVCache::Simple(c) => c.inner_state(),
+            KVCache::Simple(c) | KVCache::Latent(c) => c.inner_state(),
             KVCache::Quantized(c) => c.inner_state(),
+            KVCache::Arrays(c) => c.inner_state(),
         }
     }
 
-    /// Both cache kinds are trimmable (`isTrimmable == true`).
+    /// `isTrimmable`: attention caches yes, recurrent state no.
+    pub fn is_trimmable(&self) -> bool {
+        !matches!(self, KVCache::Arrays(_))
+    }
+
     pub fn trim(&mut self, n: i32) -> i32 {
         match self {
-            KVCache::Simple(c) => c.trim(n),
+            KVCache::Simple(c) | KVCache::Latent(c) => c.trim(n),
             KVCache::Quantized(c) => c.trim(n),
+            KVCache::Arrays(_) => 0,
         }
     }
 
@@ -302,6 +332,9 @@ impl KVCache {
             KVCache::Simple(c) => {
                 let (k, v) = c.update(keys, values)?;
                 ember_mlx::fast::scaled_dot_product_attention(queries, &k, &v, scale, mask)
+            }
+            KVCache::Latent(_) | KVCache::Arrays(_) => {
+                Err(ember_mlx::Error("attention() called on a latent/recurrent cache layer".into()))
             }
         }
     }
@@ -375,9 +408,10 @@ impl PromptCache {
         self.layers.first().map(|c| c.offset().max(0) as usize).unwrap_or(0)
     }
 
-    /// `canTrimPromptCache` (every cache kind ported here is trimmable).
+    /// `canTrimPromptCache`: every layer trimmable (false for recurrent models like Qwen3.5,
+    /// so LiveLLM re-prefills instead of rewinding).
     pub fn is_trimmable(&self) -> bool {
-        true
+        self.layers.iter().all(KVCache::is_trimmable)
     }
 
     pub fn inner_state(&self) -> Vec<&Array> {

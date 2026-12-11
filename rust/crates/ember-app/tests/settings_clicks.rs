@@ -73,7 +73,12 @@ fn toggle_of(host: &Host, title: &str) -> Point {
 
 fn click(host: &Host, w: &TestWindow, p: Point, what: &str) {
     assert!(host.hit_target_at(p).is_some(), "{what}: nothing interactive at {p:?}");
-    w.click(p);
+    // A real click spans run-loop turns, and any state change re-renders the page between down and
+    // up (the segments get fresh identities per render): the press must survive that.
+    w.mouse(objc2_app_kit::NSEventType::LeftMouseDown, p);
+    invalidate();
+    w.pump(0.1);
+    w.mouse(objc2_app_kit::NSEventType::LeftMouseUp, p);
     w.pump(0.3);
 }
 
@@ -101,7 +106,7 @@ fn toggles() {
     assert!(!deps.settings.with(|s| s.notifications_enabled()), "notifications toggle did not flip");
 
     let (host, w) = window(&deps, SettingsTab::Recording);
-    let p = toggle_of(&host, "Уведомление о начале записи");
+    let p = toggle_of(&host, "Напоминать о записи");
     click(&host, &w, p, "notify-on-start toggle");
     assert!(!deps.settings.with(|s| s.notify_on_start()), "notify-on-start toggle did not flip");
 }
@@ -111,7 +116,7 @@ fn toggles() {
 fn select_popovers() {
     let deps = preview_deps(AppLanguage::Ru, ColorScheme::Dark, PreviewBackend::default(), |_| {});
     let (host, w) = visible_window(&deps, SettingsTab::Recording, SIZE.height);
-    for key in ["settings.recording.micDefault", "settings.recording.systemDefault"] {
+    for key in ["settings.recording.micDefault", "settings2.systemDefault"] {
         assert_popover(&host, &w, &ember_core::LocalizedStrings::lookup(AppLanguage::Ru, key));
     }
     w.window().orderOut(None);
@@ -129,18 +134,20 @@ fn select_popovers() {
 
 /// Scrolls the settings page (its NSScrollView) so `text` sits in the middle of the window.
 fn scroll_page_to(host: &Host, w: &TestWindow, text: &str) {
-    fn find(v: &objc2_app_kit::NSView) -> Option<objc2::rc::Retained<objc2_app_kit::NSScrollView>> {
+    /// The page's vertical scroll view (the tallest one; the tab bar is a short horizontal strip).
+    fn find(v: &objc2_app_kit::NSView, best: &mut Option<objc2::rc::Retained<objc2_app_kit::NSScrollView>>) {
         for s in v.subviews().iter() {
-            if let Ok(sv) = s.clone().downcast::<objc2_app_kit::NSScrollView>() {
-                return Some(sv);
+            if let Ok(sv) = s.clone().downcast::<objc2_app_kit::NSScrollView>()
+                && best.as_ref().is_none_or(|b| sv.frame().size.height > b.frame().size.height)
+            {
+                *best = Some(sv);
             }
-            if let Some(sv) = find(&s) {
-                return Some(sv);
-            }
+            find(&s, best);
         }
-        None
     }
-    let sv = find(&host.ns_view()).expect("settings page scroll view");
+    let mut best = None;
+    find(&host.ns_view(), &mut best);
+    let sv = best.expect("settings page scroll view");
     let y = host.frame_of_text(text).expect("text below the fold").mid_y();
     let clip = sv.contentView();
     let target = (y - SIZE.height / 2.0).max(0.0);
@@ -164,18 +171,48 @@ fn auto_update_toggle() {
     assert!(deps.backend.auto_update(), "auto-update toggle did not write the setting back");
 }
 
+/// Every tab label is clickable and switches the page (a distinctive row of each tab appears).
+fn tab_switching() {
+    let deps = preview_deps(AppLanguage::Ru, ColorScheme::Dark, PreviewBackend::default(), |_| {});
+    let (host, w) = window(&deps, SettingsTab::General);
+    let t = |k: &str| ember_core::LocalizedStrings::lookup(AppLanguage::Ru, k);
+    for (tab, marker) in [
+        ("settings.tab.recording", "settings2.notifyOnStart"),
+        ("settings2.tab.speech", "settings2.group.speechModels"),
+        ("settings.tab.summary", "settings2.autoSummary"),
+        ("settings2.tab.integrations", "settings2.export"),
+        ("settings.tab.updates", "settings.autoUpdate"),
+        ("settings.tab.general", "settings.theme"),
+    ] {
+        click(&host, &w, centre(&host, &t(tab)), tab);
+        w.pump(0.4);
+        assert!(host.frame_of_text(&t(marker)).is_some(), "{tab}: '{}' not shown", t(marker));
+    }
+}
+
+/// Integrations › calendar titles toggle writes the setting.
+fn calendar_toggle() {
+    let deps = preview_deps(AppLanguage::Ru, ColorScheme::Dark, PreviewBackend::default(), |_| {});
+    let (host, w) = window(&deps, SettingsTab::Integrations);
+    let label = ember_core::LocalizedStrings::lookup(AppLanguage::Ru, "settings.calendar");
+    click(&host, &w, toggle_of(&host, &label), "calendar toggle");
+    assert!(deps.settings.with(|s| s.calendar_titles_enabled()), "calendar toggle did not write the setting");
+}
+
 fn main() {
     // Never the app's real defaults domain (the views read LocalizedStrings::current).
     if std::env::var_os("EMBER_DEFAULTS_SUITE").is_none() {
         // SAFETY: single-threaded, before any prefs access.
         unsafe { std::env::set_var("EMBER_DEFAULTS_SUITE", "com.kslff.ember.rs.SettingsClicks-tests") };
     }
-    let tests: [(&str, fn()); 5] = [
+    let tests: [(&str, fn()); 7] = [
         ("theme_segment", theme_segment),
         ("language_segment", language_segment),
         ("toggles", toggles),
         ("select_popovers", select_popovers),
         ("auto_update_toggle", auto_update_toggle),
+        ("tab_switching", tab_switching),
+        ("calendar_toggle", calendar_toggle),
     ];
     for (name, t) in tests {
         t();

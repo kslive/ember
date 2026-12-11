@@ -70,7 +70,7 @@ fn main() {
         templates: templates(),
         editor,
         meeting,
-        segments: Vec::new(),
+        segments: Rc::from(Vec::new()),
         summary: None,
         is_processing: false,
         progress: None,

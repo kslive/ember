@@ -1,6 +1,20 @@
 # ember-asr — porting notes (Transcription part)
 
-Whisper notes: `src/whisper/PORTING_NOTES.md`.
+## Ember 2.0: Whisper removed (owner decision, PLAN.md §10)
+
+- Catalog = TinyASR (default, badge «recommended») + GigaAM; `TranscriptionCatalog::engine` → `Option`
+  (no "unknown id = Whisper" fallback). `ember.whisperModel` keeps its persisted name.
+- Whisper-only Swift surface removed: `decodeOptions`, `strict`, the `language` argument of
+  `transcribeSamples`/`transcribe(url:)`, `TranscriptionStatus.transcribing` (only set by the Whisper
+  file pass), `whisperLang()` for transcription (the app keeps the UI language for summaries only),
+  the `lang` field of the deferred-queue job (it only fed Whisper).
+- One-time cleanup `migration::drop_whisper` (see API.md): Whisper selection → TinyASR + immediate
+  TinyASR download; `ember.tinyASRLanguage` untouched (default `interface`: the en/ru UI language;
+  forcing `ru` would mistranscribe English speakers); Whisper caches
+  deleted from the flavor's Application Support (`models/argmaxinc/whisperkit-coreml`,
+  `models/openai/whisper-*`, empty parents). Guard key `ember.whisperRemoved`.
+- Consequence: only English, Russian and Ukrainian speech can be transcribed; Chinese was removed
+  from the product with it (`ember_core::chinese_removal`).
 
 ## Verification against Swift (lab: `/Users/kslff/ember-rs-lab/Transcription/`)
 
@@ -60,9 +74,9 @@ Every string is a non-NULL C string like Swift's `toCPointer`.
 - `loadSamples16k` never signals end-of-stream: the converter keeps its tail (ru16.wav 9.445 s →
   148,096 samples, not 151,121) — identical in Swift.
 - `gigaUtterances` replaces `▁` although the GigaAM v3 vocabulary is characters (no-op, kept).
-- Download progress: Whisper/GigaAM poll `dirSize / (sizeMB·1e6)` every 0.5 s capped at 0.99;
+- Download progress: GigaAM polls `dirSize / (sizeMB·1e6)` every 0.5 s capped at 0.99;
   TinyASR per asset (compressed bytes / 37 MB). `failed("incomplete")` when files are missing after a
-  successful run. Cancel deletes Whisper/GigaAM dirs, never the installed TinyASR dir.
+  successful run. Cancel deletes the GigaAM dir, never the installed TinyASR dir.
 - TinyASR binary upgrade on init when weights are cached (size match) — reuses sha-verified weights.
 - `transcribeSamples` ignores `language` for TinyASR (reads `ember.tinyASRLanguage`) and GigaAM.
 - Live calls are never interruptible; only final channel passes honor `abortRequested`.
@@ -83,11 +97,9 @@ Every string is a non-NULL C string like Swift's `toCPointer`.
 - `AudioLevel.peak/leadingSilence` are small local copies in `live.rs` (owner of `AudioLevel` is
   ember-audio; ember-asr must not depend on it).
 - Swift `Task` cancellation → explicit `ember_asr::Cancel` tokens; `async let` → `thread::scope`.
-  Loads link their `Cancel` to an HTTP `CancelToken` (GigaAM files, `WhisperKit::new_cancellable`), and
+  Loads link their `Cancel` to an HTTP `CancelToken` (GigaAM files), and
   every post-await write re-checks cancellation under the state lock (Swift's `@MainActor` made
   "check `Task.isCancelled`, then write" atomic).
-- Whisper downloads are serialized per variant (model-card `startDownload` vs `ensureLoaded` of the
-  same variant): Swift's Downloader tolerated two writers (explicit offsets); the Rust resume path appends.
 - TinyASR live posts `liveSegments` while holding the shared rows lock, so mic/system merges reach the
   app in order (Swift assigned on the main actor).
 - `TinyASRLiveStream::push` blocks the calling thread (Swift used a private serial queue + await).

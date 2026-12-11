@@ -32,11 +32,7 @@ fn main() {
     if let Some(live_dir) = args.get(4) {
         let llm = LiveLLM::new();
         let repo = Path::new(live_dir).file_name().unwrap().to_string_lossy().to_string();
-        let lang = match lang {
-            "en" => AppLanguage::En,
-            "zh" => AppLanguage::Zh,
-            _ => AppLanguage::Ru,
-        };
+        let lang = if lang == "en" { AppLanguage::En } else { AppLanguage::Ru };
         let t = Instant::now();
         assert!(llm.load_dir(Path::new(live_dir), &repo), "{:?}", llm.last_error());
         let system = live_context::system_local(lang);

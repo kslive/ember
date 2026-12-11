@@ -34,7 +34,8 @@ let outDir = CommandLine.arguments[1]
 var strings = header
 strings += "// Source: native/Modules/Core/Core/Sources/Localization/LocalizedStrings.swift\n"
 strings += "// Each table is sorted by key (UTF-8 byte order) for binary search.\n\n"
-for (name, table) in [("EN", LocalizedStrings.en), ("RU", LocalizedStrings.ru), ("ZH", LocalizedStrings.zh)] {
+// Ember 2.0 dropped Chinese: only the en/ru tables are emitted (`LocalizedStrings.zh` is skipped).
+for (name, table) in [("EN", LocalizedStrings.en), ("RU", LocalizedStrings.ru)] {
     strings += "pub(crate) static \(name): &[(&str, &str)] = &[\n"
     for key in byteOrderedKeys(table) {
         strings += "    (\(rustLiteral(key)), \(rustLiteral(table[key]!))),\n"
@@ -63,8 +64,26 @@ for b in SummaryTemplates.builtins {
     templates += "        file: \(rustLiteral(b.file)),\n"
     templates += "        ru: \(variant(b.ru)),\n"
     templates += "        en: \(variant(b.en)),\n"
-    templates += "        zh: \(variant(b.zh)),\n"
     templates += "    },\n"
+}
+templates += "];\n\n"
+// Ember 2.0 dropped Chinese: no zh variants. 1.7.1 wrote the zh starter files byte-for-byte as
+// `fileContent(name:description:body:)`; only their FNV-1a 64 fingerprints are kept, so the
+// one-time 2.0 migration can tell an untouched zh starter file (→ re-seeded in English) from
+// a user-edited one (kept).
+func fnv1a64(_ s: String) -> UInt64 {
+    var h: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in s.utf8 {
+        h ^= UInt64(byte)
+        h = h &* 0x0000_0100_0000_01b3
+    }
+    return h
+}
+templates += "/// FNV-1a 64 of each 1.7.1 zh starter file (`file`, fingerprint), `TEMPLATES_VERSION` content.\n"
+templates += "pub(crate) static LEGACY_ZH_FINGERPRINTS: &[(&str, u64)] = &[\n"
+for b in SummaryTemplates.builtins {
+    let content = "---\nname: \(b.zh.name)\ndescription: \(b.zh.description)\n---\n\n\(b.zh.body)"
+    templates += "    (\(rustLiteral(b.file)), 0x\(String(fnv1a64(content), radix: 16))),\n"
 }
 templates += "];\n"
 precondition(SummaryTemplates.builtins[0].file == SummaryTemplates.standardBuiltin.file)

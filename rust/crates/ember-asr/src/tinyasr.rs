@@ -432,7 +432,7 @@ mod tests {
             model_arguments(dir, None, 4),
             ["--model", "/m/en-ru-uk.tzf", "--vad", "/m/silero_vad.onnx", "--language", "auto", "--beam", "4"]
         );
-        assert_eq!(model_arguments(dir, Some("zh"), 1)[5], "auto");
+        assert_eq!(model_arguments(dir, Some("de"), 1)[5], "auto");
         assert_eq!(model_arguments(dir, Some("uk"), 1)[5], "uk");
     }
 }

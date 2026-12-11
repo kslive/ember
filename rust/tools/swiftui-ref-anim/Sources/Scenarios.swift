@@ -196,6 +196,11 @@ func sc(_ name: String, _ w: CGFloat, _ h: CGFloat, roi: CGRect? = nil, duration
                   [Step(at: 0, kind: .click(CGPoint(x: 316, y: 113)))]) { settingsView() })
     all.append(sc("settings_tab_content", 900, 640, roi: CGRect(x: 0, y: 140, width: 900, height: 500), duration: 0.8,
                   [Step(at: 0, kind: .click(CGPoint(x: 316, y: 113)))]) { settingsView() })
+    // Every tab in turn (user recording: card layers morphed between tabs), back to General.
+    all.append(sc("settings_tabs_all", 900, 640, roi: CGRect(x: 0, y: 140, width: 900, height: 500), duration: 3.4,
+                  [188.0, 316, 450, 572, 88].enumerated().map { i, x in
+                      Step(at: Double(i) * 0.65, kind: .click(CGPoint(x: x, y: 113)))
+                  }) { settingsView() })
     all.append(sc("settings_seg_language", 900, 640, roi: CGRect(x: 50, y: 555, width: 380, height: 56), duration: 0.8,
                   [Step(at: 0, kind: .click(CGPoint(x: 115, y: 582)))]) { settingsView() })
     all.append(sc("settings_accent", 900, 640, roi: CGRect(x: 52, y: 412, width: 270, height: 46), duration: 0.4,
@@ -210,15 +215,15 @@ func sc(_ name: String, _ w: CGFloat, _ h: CGFloat, roi: CGRect? = nil, duration
                   [Step(at: 0, kind: .click(CGPoint(x: 92, y: 344)))]) { wrap(SidebarHost()) })
 
     // Home.
-    all.append(sc("home_record_hover", 760, 640, roi: CGRect(x: 300, y: 325, width: 160, height: 160), duration: 0.6,
+    all.append(sc("home_record_hover", 760, 640, roi: CGRect(x: 350, y: 375, width: 60, height: 60), duration: 0.6,
                   [Step(at: 0, kind: .hover(CGPoint(x: 380, y: 405))), Step(at: 0.3, kind: .exit)]) {
         wrap(HomeIdleView(isEmpty: false, updateBanner: nil, onUpdate: {}, onStart: {}))
     })
-    all.append(sc("home_record_press", 760, 640, roi: CGRect(x: 300, y: 325, width: 160, height: 160), duration: 0.8,
+    all.append(sc("home_record_press", 760, 640, roi: CGRect(x: 350, y: 375, width: 60, height: 60), duration: 0.8,
                   [Step(at: 0, kind: .down(CGPoint(x: 380, y: 405))), Step(at: 0.35, kind: .up(CGPoint(x: 380, y: 405)))]) {
         wrap(HomeIdleView(isEmpty: false, updateBanner: nil, onUpdate: {}, onStart: {}))
     })
-    all.append(sc("home_halo", 760, 640, roi: CGRect(x: 300, y: 325, width: 160, height: 160), duration: 2.0, []) {
+    all.append(sc("home_halo", 760, 640, roi: CGRect(x: 300, y: 325, width: 160, height: 160), duration: 4.0, []) {
         wrap(HomeIdleView(isEmpty: false, updateBanner: nil, onUpdate: {}, onStart: {}))
     })
 
@@ -317,7 +322,14 @@ func sc(_ name: String, _ w: CGFloat, _ h: CGFloat, roi: CGRect? = nil, duration
                   [Step(at: 0, kind: .hover(CGPoint(x: 40, y: 22))), Step(at: 0.35, kind: .exit)]) {
         overlay(collapsed: true, phase: .waiting)
     })
-    all.append(sc("overlay_shimmer", 352, 140, duration: 1.6, []) { overlay(collapsed: false, phase: .waiting) })
+    // The waiting card runs two independent loops (shimmer 1.3 s, LIVE dot recPulse 1.4 s): one
+    // region each, so each compares at its own phase.
+    all.append(sc("overlay_shimmer", 352, 140, roi: CGRect(x: 10, y: 38, width: 300, height: 50), duration: 2.6, []) {
+        overlay(collapsed: false, phase: .waiting)
+    })
+    all.append(sc("overlay_live_dot", 352, 140, roi: CGRect(x: 10, y: 13, width: 20, height: 20), duration: 3.0, []) {
+        overlay(collapsed: false, phase: .waiting)
+    })
 
     // Onboarding.
     func onboarding() -> AnyView {
@@ -331,5 +343,6 @@ func sc(_ name: String, _ w: CGFloat, _ h: CGFloat, roi: CGRect? = nil, duration
     })
     all.append(sc("onboarding_language", 1000, 720, roi: CGRect(x: 270, y: 300, width: 460, height: 240), duration: 0.5,
                   [Step(at: 0, kind: .click(CGPoint(x: 500, y: 418)))]) { onboarding() })
+    all += meetingScenarios()
     return all
 }

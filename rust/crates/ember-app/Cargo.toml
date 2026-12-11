@@ -76,3 +76,19 @@ harness = false
 [[test]]
 name = "meeting_open_bench"
 harness = false
+
+[[test]]
+name = "meeting_generating"
+harness = false
+
+[[test]]
+name = "whats_new_showcase"
+harness = false
+
+[[test]]
+name = "offscreen_park"
+harness = false
+
+[[test]]
+name = "settings_mcp"
+harness = false

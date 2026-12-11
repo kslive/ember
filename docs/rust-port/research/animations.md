@@ -42,8 +42,15 @@ Measured SwiftUI behaviours the engine must reproduce (`textfade.swift`, harness
   in with p, p = the transaction's curve, springs included).
 - A `Text` whose string changes **without** an animation in the transaction swaps instantly (timer digits,
   typewriter reveal): no cross-fade.
-- `.animation(_:value:)` attached outside an `if/else` (AppShell dialogs) animates the branch's insertion/removal
-  transitions: the modifier's identity does not depend on the branch content.
+- `.animation(_:value:)` attached outside an `if/else` (AppShell dialogs, `.overlay { dialogs.animation(…) }`)
+  animates the branch's insertion/removal transitions: the modifier's identity does not depend on the branch content.
+- An `if` without `else` is an empty **view list** while false, and modifiers on it (`.frame`, `.padding`,
+  `.animation`, `.onAppear`) apply per element, so they produce nothing: as an HStack/VStack/ZStack child it
+  takes no slot and no spacing, and its own `.animation(_:value:)` never animates the branch's insertion or
+  removal (the list changes in the parent, whose transaction has no animation) — the box pops in/out while
+  siblings with their own `.animation` move. As `.overlay {}`/`.background {}` content the same modifier
+  animates both (`/Users/kslff/ember-rs-lab/AnimFidelity2/condprobe.swift`: HStack/ZStack child 0 → 255 at the first sample, overlay content a linear
+  ramp). ember-ui: `View::is_empty` (stacks skip a modified `EmptyView` and all-empty groups).
 - `matchedGeometryEffect`: one element whose frame (origin **and** size) interpolates from the source to the
   destination with the transaction's animation; it is drawn in the destination's z-order (over the labels of the
   siblings before the destination, under the destination's own label).
@@ -52,7 +59,17 @@ Measured SwiftUI behaviours the engine must reproduce (`textfade.swift`, harness
   matched pill moves.
 - `withTransaction(tx)` with `tx.disablesAnimations = true` (LiveContextEngine upsert, overlay resize grip) also
   stops `.animation(_:value:)` modifiers from adding animations.
-- `.buttonStyle(.plain)` adds no press effect on macOS (record button press: no visual change).
+- `.buttonStyle(.plain)` on macOS draws the label at **opacity 0.75 while pressed**, switched instantly (no
+  animation): white 255 → 191, a red leaf over it → (239, 48, 48), i.e. per-leaf opacity (`plainpress.swift`).
+  Ember uses `.plain` for the record button, toggles, tab/segment items, sidebar rows, language cards.
+- `matchedGeometryEffect` under an animation keeps two copies: the source copy stays in the source z-order fading
+  out, the destination copy fades in; both follow the interpolated frame (labels the indicator passes stay
+  visible, dimmed).
+- SwiftUI starts an animation one display frame after the event (first visible change ≈ 17–50 ms after the click
+  depending on the curve's start slope); Rust starts on the next commit (~1 frame earlier). The report fits this
+  start shift (≤ 2 frames) separately from the curve shape.
+- Offscreen windows never advance `CATransition`s (render-server only): text cross-fades under an animation are
+  verified structurally (CATransition present, spring-fitted timing, duration ≤ time to 99.9 %), on screen by LiveQA.
 
 ## 2. Inventory (native sources)
 
@@ -104,14 +121,28 @@ Swift: `rust/tools/swiftui-ref-anim` (`build.sh`, `run.sh <out> [filter]`) compi
 shims of the other `swiftui-ref-*` tools and hosts each scenario in an `NSHostingView` inside a borderless window
 at (−20000, −20000), ordered back, activation policy prohibited. Steps: clicks through `NSWindow.sendEvent`,
 hover/exit delivered to every tracking-area owner, model mutations. Frames: `CALayer.render(in:)` of the
-presentation tree at every 60 Hz boundary in real time.
+presentation tree at every 60 Hz boundary in real time, kept in memory and encoded after the run (on both sides:
+encoding inside the loop skipped boundaries). A full-window SwiftUI frame still takes 60–100 ms to render offscreen,
+so full-window scenarios get 4–6 SwiftUI samples; the report therefore compares curves at the sparser capture's
+frame times, interpolating the denser one.
 
 Rust: `ember-visual-diff anim capture --out <dir>` (feature `screens`) hosts the same scenario
 (`crates/ember-visual-diff/src/anim/scenarios.rs`) in `ember_ui::testing::TestWindow`, delivers the same steps,
 and renders the live layer tree with `CARenderer` (so `CATransition`s and filters show) at the same instants. It
 also records every Core Animation animation on the tree at each frame, after launch and during a live resize.
 
-`ember-visual-diff anim report --swift <dir> --rust <dir> --out <dir>` writes `index.html` (frame strips SwiftUI
-vs Rust, curves) and `summary.json`. Per scenario: α(t) (projection of each frame onto end − start), d(t) (mean
-|frame − pre|, for round trips), tracked element extents, matched-time pixel diff, and the structural check
-(every Rust animation matches a SwiftUI-implied one; nothing at launch/resize).
+`ember-visual-diff anim report --swift <dir> --rust <dir> --out <dir>` writes a self-contained `index.html`
+(frame strips SwiftUI vs Rust embedded as data URIs, curves; full-size PNGs beside it) and `summary.json`. Per
+scenario: α(t) (projection of each frame onto end − start), d(t) (mean |frame − pre|, for round trips), tracked
+element extents, matched-time pixel diff, and the structural check (every Rust animation matches a SwiftUI-implied
+one; nothing at launch/resize), plus the best-fit start shift and the residual after it. Verdicts: MATCH, MISMATCH,
+or DELIBERATE 2.0 CHANGE — a mismatch on a screen 2.0 changes on purpose (`Scenario::redesign`: Settings, What's
+New, the onboarding language step without Chinese). `prim_*` scenarios isolate engine behaviours (matched
+geometry, text, conditional `.animation`, sizes, stroke width) with plain SwiftUI on the Swift side.
+
+Run:
+```sh
+bash rust/tools/swiftui-ref-anim/build.sh && bash rust/tools/swiftui-ref-anim/run.sh <swift-out>
+EMBER_DEFAULTS_SUITE=com.kslff.ember.rs.<you>-tests cargo run --release -p ember-visual-diff --features screens -- anim capture --out <rust-out>
+… -- anim report --swift <swift-out> --rust <rust-out> --out <report>
+```

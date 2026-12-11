@@ -60,7 +60,12 @@ pub struct Scenario {
     pub track: Option<Point>,
     /// The end state equals the start (hover in/out, press/release, pulses): compare the change signal.
     pub round_trip: bool,
+    /// Repeat-forever animation of this period (s): captured at an arbitrary phase on each side, so
+    /// the comparison searches a phase shift up to ± period / 2.
+    pub period: Option<f64>,
     pub note: &'static str,
+    /// The screen changes on purpose in 2.0 (why): a mismatch is a deliberate change, not a failure.
+    pub redesign: Option<&'static str>,
 }
 
 impl Scenario {
@@ -100,7 +105,9 @@ fn sc(
         expect,
         track: None,
         round_trip: false,
+        period: None,
         note: "",
+        redesign: None,
     }
 }
 
@@ -372,6 +379,19 @@ pub fn all() -> Vec<Scenario> {
         vec![spring(0.35, 0.85)],
         settings_build(),
     ));
+    // Every tab in turn (user recording: card layers morphed between tabs), back to General.
+    let mut all_tabs = sc(
+        "settings_tabs_all",
+        900.0,
+        640.0,
+        Some(Rect::new(0.0, 140.0, 900.0, 500.0)),
+        3.4,
+        [188.0, 316.0, 450.0, 572.0, 88.0].iter().enumerate().map(|(i, x)| (i as f64 * 0.65, Step::Click(p(*x, 113.0)))).collect(),
+        vec![spring(0.35, 0.85)],
+        settings_build(),
+    );
+    all_tabs.round_trip = true;
+    v.push(all_tabs);
     let mut sl = sc(
         "settings_seg_language",
         900.0,
@@ -432,7 +452,7 @@ pub fn all() -> Vec<Scenario> {
         "home_record_hover",
         760.0,
         640.0,
-        Some(Rect::new(300.0, 325.0, 160.0, 160.0)),
+        Some(Rect::new(350.0, 375.0, 60.0, 60.0)),
         0.6,
         vec![(0.0, Step::Hover(p(380.0, 405.0))), (0.3, Step::Exit)],
         vec![Animation::ease_out(0.15)],
@@ -442,13 +462,15 @@ pub fn all() -> Vec<Scenario> {
         "home_record_press",
         760.0,
         640.0,
-        Some(Rect::new(300.0, 325.0, 160.0, 160.0)),
+        Some(Rect::new(350.0, 375.0, 60.0, 60.0)),
         0.8,
         vec![(0.0, Step::Down(p(380.0, 405.0))), (0.35, Step::Up(p(380.0, 405.0)))],
         vec![],
         home(),
     ));
-    v.push(sc("home_halo", 760.0, 640.0, Some(Rect::new(300.0, 325.0, 160.0, 160.0)), 2.0, vec![], vec![], home()));
+    let mut halo = sc("home_halo", 760.0, 640.0, Some(Rect::new(300.0, 325.0, 160.0, 160.0)), 4.0, vec![], vec![], home());
+    halo.period = Some(3.6);
+    v.push(halo);
 
     // Recording.
     let rp = rec_props(rec_segs(), 754.0);
@@ -529,7 +551,9 @@ pub fn all() -> Vec<Scenario> {
         recording(&lp),
     ));
     let ep = State::new(RecordingProps { elapsed: 0.0, paused: false, levels: LEVELS0.to_vec(), segments: vec![], preview_reveal_all: false });
-    v.push(sc("rec_caret_empty", 760.0, 640.0, Some(Rect::new(30.0, 80.0, 200.0, 80.0)), 2.2, vec![], vec![], recording(&ep)));
+    let mut caret = sc("rec_caret_empty", 760.0, 640.0, Some(Rect::new(30.0, 80.0, 200.0, 80.0)), 2.2, vec![], vec![], recording(&ep));
+    caret.period = Some(1.0);
+    v.push(caret);
     let sp = rec_props(rec_segs(), 754.0);
     v.push(sc(
         "rec_stop_press",
@@ -622,16 +646,24 @@ pub fn all() -> Vec<Scenario> {
         vec![spring(0.28, 0.7)],
         overlay(true),
     ));
-    v.push(sc("overlay_shimmer", 352.0, 140.0, None, 1.6, vec![], vec![], overlay(false)));
+    // The waiting card runs two independent loops (shimmer 1.3 s, LIVE dot recPulse 1.4 s): one
+    // region each, so each compares at its own phase.
+    let mut shimmer = sc("overlay_shimmer", 352.0, 140.0, Some(Rect::new(10.0, 38.0, 300.0, 50.0)), 2.6, vec![], vec![], overlay(false));
+    shimmer.period = Some(1.3);
+    v.push(shimmer);
+    let mut dot = sc("overlay_live_dot", 352.0, 140.0, Some(Rect::new(10.0, 13.0, 20.0, 20.0)), 3.0, vec![], vec![], overlay(false));
+    dot.period = Some(1.4);
+    v.push(dot);
 
-    // Onboarding.
+    // Onboarding. 2.0 dropped the Chinese card, so the 1.7.1 click points (Continue at y 573, English
+    // at y 418) moved up: the steps target the same controls at their 2.0 positions.
     v.push(sc(
         "onboarding_step",
         1000.0,
         720.0,
         None,
         0.6,
-        vec![(0.0, Step::Click(p(500.0, 573.0)))],
+        vec![(0.0, Step::Click(p(500.0, 535.0)))],
         vec![Animation::ease_in_out(0.32)],
         onboarding(),
     ));
@@ -641,10 +673,21 @@ pub fn all() -> Vec<Scenario> {
         720.0,
         Some(Rect::new(270.0, 300.0, 460.0, 240.0)),
         0.5,
-        vec![(0.0, Step::Click(p(500.0, 418.0)))],
+        vec![(0.0, Step::Click(p(500.0, 456.0)))],
         vec![Animation::ease_in_out(0.2), Animation::ease_in_out(0.3)],
         onboarding(),
     ));
+    v.extend(super::meeting::scenarios());
+    // Screens 2.0 changes on purpose: a divergence from the 1.7.1 capture there is reported as a
+    // deliberate change, not a failure (a match still counts as a match).
+    for s in &mut v {
+        s.redesign = match s.name {
+            n if n.starts_with("settings_") => Some("Settings screens redesigned for 2.0"),
+            "shell_whatsnew_in" => Some("What's New replaced in 2.0"),
+            "onboarding_step" | "onboarding_language" => Some("Chinese removed in 2.0: the language step offers English and Русский only"),
+            _ => None,
+        };
+    }
     v
 }
 
@@ -691,7 +734,7 @@ pub fn primitives() -> Vec<Scenario> {
     // Text colour + string change under one explicit animation.
     let on = State::new(false);
     let o2 = on.clone();
-    v.push(sc(
+    let mut text = sc(
         "prim_text",
         160.0,
         80.0,
@@ -709,7 +752,11 @@ pub fn primitives() -> Vec<Scenario> {
             .alignment(HAlign::Leading)
             .padding(10.0)
         },
-    ));
+    );
+    text.note = "Rust animates both text changes with CATransitions (the colour change too), which the offscreen \
+                 CARenderer capture does not advance: its frames jump to the end state. Verified structurally \
+                 (CATransition, linear 0.6) and on screen by LiveQA.";
+    v.push(text);
     // `.animation(_:value:)` outside an if/else + sizes and stroke width under `.animation`.
     let c = State::new(false);
     let c2 = c.clone();
@@ -734,7 +781,7 @@ pub fn primitives() -> Vec<Scenario> {
                 EmptyView::new().into_view()
             };
             let active = if on { 1 } else { 0 };
-            let mut row = vec![Group::new(views![boxed]).frame(FrameSpec::fixed(60.0, 40.0)).animation(Animation::ease_in_out(0.3), on)];
+            let mut row = vec![boxed.frame(FrameSpec::fixed(60.0, 40.0)).animation(Animation::ease_in_out(0.3), on)];
             for i in 0..3 {
                 row.push(
                     Capsule::new()

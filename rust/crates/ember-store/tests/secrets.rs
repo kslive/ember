@@ -157,6 +157,6 @@ fn imported_dev_secret_if_requested() {
     if std::env::var("EMBER_CHECK_DEV_SECRET").is_err() {
         return;
     }
-    assert!(secret_store::deepseek_key().is_some_and(|k| !k.is_empty()));
+    assert!(secret_store::cloud_key(ember_core::CloudProvider::DeepSeek).is_some_and(|k| !k.is_empty()));
     println!("DEV_SECRET_DECRYPTS non-empty=true");
 }

@@ -12,3 +12,4 @@ pub mod meeting;
 pub mod onboarding;
 pub mod settings;
 pub mod whats_new;
+pub mod whats_new_showcase;

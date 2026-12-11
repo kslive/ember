@@ -177,7 +177,8 @@ impl MeetingStore {
         Ok(())
     }
 
-    fn meeting_row(r: &Row) -> rusqlite::Result<Meeting> {
+    /// Row of `SELECT * FROM "meeting"` → [`Meeting`] (also used by read-only readers: ember-mcp).
+    pub fn meeting_row(r: &Row) -> rusqlite::Result<Meeting> {
         Ok(Meeting {
             id: r.get("id")?,
             title: r.get("title")?,
@@ -187,6 +188,34 @@ impl MeetingStore {
             participant_count: r.get("participants")?,
             folder_path: r.get("folderPath")?,
             template_id: r.get("templateId")?,
+        })
+    }
+
+    /// Row of `SELECT * FROM "segment"` → [`TranscriptSegment`]; unknown source → `.unknown`.
+    pub fn segment_row(r: &Row) -> rusqlite::Result<TranscriptSegment> {
+        let source: String = r.get("source")?;
+        Ok(TranscriptSegment {
+            id: r.get("id")?,
+            meeting_id: r.get("meetingId")?,
+            text: r.get("text")?,
+            start_seconds: r.get("startSeconds")?,
+            end_seconds: r.get("endSeconds")?,
+            source: TranscriptSource::from_raw(&source).unwrap_or(TranscriptSource::Unknown),
+        })
+    }
+
+    /// Row of `SELECT * FROM "summary"` → [`MeetingSummary`]; JSON columns that fail to decode
+    /// become `[]`.
+    pub fn summary_row(r: &Row) -> rusqlite::Result<MeetingSummary> {
+        let decisions: String = r.get("decisions")?;
+        let tasks: String = r.get("tasks")?;
+        let edited: Option<f64> = r.get("editedAt")?;
+        Ok(MeetingSummary {
+            tldr: r.get("tldr")?,
+            decisions: swift_json::decode_strings(&decisions),
+            tasks: swift_json::decode_tasks(&tasks),
+            markdown: r.get("markdown")?,
+            edited_at: edited.map(from_unix),
         })
     }
 
@@ -275,18 +304,7 @@ impl MeetingStore {
     pub fn transcript(&self, meeting_id: &str) -> Vec<TranscriptSegment> {
         let rows = (|| -> rusqlite::Result<Vec<TranscriptSegment>> {
             let mut st = self.conn.prepare(r#"SELECT * FROM "segment" WHERE "meetingId" = ? ORDER BY "idx""#)?;
-            st.query_map([meeting_id], |r| {
-                let source: String = r.get("source")?;
-                Ok(TranscriptSegment {
-                    id: r.get("id")?,
-                    meeting_id: r.get("meetingId")?,
-                    text: r.get("text")?,
-                    start_seconds: r.get("startSeconds")?,
-                    end_seconds: r.get("endSeconds")?,
-                    source: TranscriptSource::from_raw(&source).unwrap_or(TranscriptSource::Unknown),
-                })
-            })?
-            .collect()
+            st.query_map([meeting_id], Self::segment_row)?.collect()
         })();
         rows.unwrap_or_default()
     }
@@ -314,18 +332,7 @@ impl MeetingStore {
     /// Fetch by primary key; JSON columns that fail to decode become `[]`.
     pub fn summary(&self, meeting_id: &str) -> Option<MeetingSummary> {
         self.conn
-            .query_row(r#"SELECT * FROM "summary" WHERE "meetingId" = ?"#, [meeting_id], |r| {
-                let decisions: String = r.get("decisions")?;
-                let tasks: String = r.get("tasks")?;
-                let edited: Option<f64> = r.get("editedAt")?;
-                Ok(MeetingSummary {
-                    tldr: r.get("tldr")?,
-                    decisions: swift_json::decode_strings(&decisions),
-                    tasks: swift_json::decode_tasks(&tasks),
-                    markdown: r.get("markdown")?,
-                    edited_at: edited.map(from_unix),
-                })
-            })
+            .query_row(r#"SELECT * FROM "summary" WHERE "meetingId" = ?"#, [meeting_id], Self::summary_row)
             .optional()
             .ok()
             .flatten()

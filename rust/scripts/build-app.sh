@@ -49,22 +49,27 @@ crates/ember-asr/scripts/prepare-sherpa-libs.sh
 scripts/build-mlx.sh --app
 export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app"
 
-BINS=()
+BINS=(); MCP_BINS=()
 for T in "${TARGETS[@]}"; do
   rustup target add "$T" >/dev/null
   cargo build -p ember-app --bin ember "${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
+  # MCP server for AI agents (Settings → Integrations); same flavor features as the app.
+  cargo build -p ember-mcp --bin ember-mcp "${PROFILE_ARGS[@]+"${PROFILE_ARGS[@]}"}" --target "$T" "${FEATURES[@]+"${FEATURES[@]}"}"
   BINS+=("$CARGO_TARGET_DIR/$T/$PROFILE/ember")
+  MCP_BINS+=("$CARGO_TARGET_DIR/$T/$PROFILE/ember-mcp")
 done
 
-DIST="$RUST_ROOT/dist/$FLAVOR"
+DIST="${EMBER_DIST_DIR:-$RUST_ROOT/dist/$FLAVOR}"   # override: parallel builds / labs
 APP="$DIST/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Fonts" "$APP/Contents/Resources/Editor"
 
 if [ "${#BINS[@]}" -gt 1 ]; then
   lipo -create "${BINS[@]}" -output "$APP/Contents/MacOS/$NAME"
+  lipo -create "${MCP_BINS[@]}" -output "$APP/Contents/MacOS/ember-mcp"
 else
   cp "${BINS[0]}" "$APP/Contents/MacOS/$NAME"
+  cp "${MCP_BINS[0]}" "$APP/Contents/MacOS/ember-mcp"
 fi
 
 # Keys of native/App/Resources/Info.plist plus what Xcode adds; strings identical to Ember 1.7.1.
@@ -139,8 +144,10 @@ fi
 xattr -cr "$APP"
 codesign --force --deep --sign "$SIGN_ID" "$APP"
 codesign --verify --deep --strict "$APP"
+# The MCP helper is nested code in Contents/MacOS: --deep signs it with the same identity.
+codesign --verify --strict "$APP/Contents/MacOS/ember-mcp"
 echo "🔏 signed with: $([ "$SIGN_ID" = - ] && echo ad-hoc || echo "$SIGN_ID")"
-echo "✅ $APP  ($VERSION build $BUILD, $FLAVOR, $(lipo -archs "$APP/Contents/MacOS/$NAME"))"
+echo "✅ $APP  ($VERSION build $BUILD, $FLAVOR, $(lipo -archs "$APP/Contents/MacOS/$NAME"); ember-mcp $(lipo -archs "$APP/Contents/MacOS/ember-mcp"))"
 
 if [ "$FLAVOR" = prod ]; then
   ZIP="Ember-$VERSION.zip"

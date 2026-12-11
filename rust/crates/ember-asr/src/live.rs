@@ -1,5 +1,5 @@
 //! Live transcription loops while recording (`App/Sources/AppModel.swift:236-445`): the
-//! growing-window loop for Whisper / GigaAM and the per-channel streaming loop for TinyASR.
+//! growing-window loop for GigaAM and the per-channel streaming loop for TinyASR.
 //!
 //! The app supplies capture access and UI sinks through [`LiveHost`]; the loops run on the caller's
 //! thread (spawn one) until the [`Cancel`] token fires or recording ends.
@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ember_core::{
-    AppLanguage, LiveMerge, SettingsStore, TranscriptMerge, TranscriptSegment, TranscriptSource, TranscriptionCatalog,
+    LiveMerge, SettingsStore, TranscriptMerge, TranscriptSegment, TranscriptSource, TranscriptionCatalog,
     TranscriptionEngine,
 };
 
@@ -67,11 +67,6 @@ pub struct LiveState {
     pub settled: bool,
 }
 
-/// `whisperLang()` — the UI language always drives Whisper (never auto-detect).
-pub fn whisper_lang() -> String {
-    AppLanguage::current().raw_value().to_string()
-}
-
 /// Folds a freshly transcribed tail of ONE source into its growing-window state
 /// (`advanceLive`, `AppModel.swift:404-445`). `tail_from` is evaluated lazily.
 pub fn advance_live(
@@ -100,8 +95,7 @@ pub fn advance_live(
     let lead = leading_silence(&raw_tail, SILENCE_PEAK, 1600);
     let tail = &raw_tail[lead..];
     let base = (s.confirmed_samples + lead) as f64 / 16000.0;
-    let lang = whisper_lang();
-    let segs = service.transcribe_samples(tail, meeting_id, Some(&lang), false, false);
+    let segs = service.transcribe_samples(tail, meeting_id, false);
     s.last_total = total;
     s.settled = !delta_loud;
     if segs.is_empty() {
@@ -132,7 +126,7 @@ pub fn run_live_loop(service: &TranscriptionService, host: &Arc<dyn LiveHost>, m
     if cancel.is_cancelled() || !host.is_recording_active() {
         return;
     }
-    if TranscriptionCatalog::engine(&model) == TranscriptionEngine::TinyASR {
+    if TranscriptionCatalog::engine(&model) == Some(TranscriptionEngine::TinyASR) {
         run_tinyasr_live_loop(service, host, meeting_id, cancel);
         return;
     }

@@ -20,6 +20,8 @@ objc2-web-kit = { workspace = true }
 objc2-metal = "0.3"
 serde_json = { workspace = true }
 png = "0.18"
+# Fast hashing for the per-render layout maps (keys are already-mixed u64 identities).
+rustc-hash = "2.1"
 
 [dev-dependencies]
 dispatch2 = { workspace = true }

@@ -194,7 +194,7 @@ impl AppModel {
         log().notice(&format!("recording started (auto={auto}, engine={})", SettingsStore::current_whisper_model_id()));
         self.start_live_loop(&id);
         self.sync_live_overlay();
-        self.notify("Recording started", "Запись началась", "开始录音");
+        self.notify("Recording started", "Запись началась");
         if SettingsStore::notify_on_start_on() {
             self.show_toast(tr("toast.recReminder"), ToastTone::Warn);
         } else {
@@ -364,11 +364,7 @@ impl AppModel {
         });
         let m = self.clone();
         if Self::deferred_active() {
-            self.notify(
-                "Recording queued — processing after your calls",
-                "Запись в очереди — обработаю после звонков",
-                "录音已排队——通话结束后处理",
-            );
+            self.notify("Recording queued — processing after your calls", "Запись в очереди — обработаю после звонков");
             self.show_toast(tr("toast.recQueued"), ToastTone::Info);
             runtime::spawn(async move {
                 if let Some(t) = live {
@@ -378,13 +374,13 @@ impl AppModel {
                 m.drain_if_idle();
             });
         } else {
-            self.notify("Recording stopped — processing…", "Запись остановлена — обработка…", "录音已停止——处理中…");
+            self.notify("Recording stopped — processing…", "Запись остановлена — обработка…");
             self.show_toast(tr("toast.recStopped"), ToastTone::Info);
             runtime::spawn(async move {
                 if let Some(t) = live {
                     t.join().await;
                 }
-                m.process(id, live_final, mic_samples, system_samples, mic, system, false, None).await;
+                m.process(id, live_final, mic_samples, system_samples, mic, system, false).await;
             });
         }
     }

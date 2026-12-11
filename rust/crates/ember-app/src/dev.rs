@@ -304,7 +304,7 @@ impl PlatformApi for QuietPlatform {
     fn set_launch_at_login(&self, _on: bool) -> bool {
         false
     }
-    fn deepseek_key(&self) -> Option<String> {
+    fn cloud_key(&self, _provider: ember_summary::CloudProvider) -> Option<String> {
         None
     }
 }

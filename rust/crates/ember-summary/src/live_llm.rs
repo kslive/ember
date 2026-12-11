@@ -155,13 +155,14 @@ impl LiveLLM {
         memory::clear_cache();
     }
 
-    /// `prewarm(system:)` (LL:106-108).
+    /// `prewarm(system:)` (LL:106-108). Also builds the model's cached CJK mask.
     pub fn prewarm(&self, system: &str) {
         let _ = self.generate(system, "", Some(1), None);
     }
 
     /// `generate(system:transcript:maxTokens:onText:)` (LL:115-142). `transcript` is the
-    /// FULL live transcript. Empty string on any failure.
+    /// FULL live transcript. Empty string on any failure. Rust-port addition: CJK tokens are
+    /// banned ([`ember_llm::script_guard`]; the overlay is Russian or English only).
     pub fn generate(
         &self,
         system: &str,
@@ -179,6 +180,7 @@ impl LiveLLM {
             prefill_step_size: 1024,
             repetition_penalty: Some(1.1),
             repetition_context_size: 128,
+            suppress_cjk: true,
             ..Default::default()
         };
         let top_k = env_i64("EMBER_LIVE_TOPK").map(|v| v as i32).unwrap_or(sampling.top_k);

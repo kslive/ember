@@ -1,37 +1,38 @@
-//! Updates tab: status line + version, action button, auto-update toggle.
+//! Updates tab: status + version, the update action, auto-update, «Что нового в 2.0».
 
 use ember_design::prelude::*;
-use ember_ui::appkit::ProgressView;
 use ember_ui::prelude::*;
 
-use super::components::*;
 use super::UpdaterPhase;
+use super::components::*;
 
 pub(crate) fn updates_tab(cx: &Ctx) -> Vec<View> {
     let phase = cx.deps.backend.updater_phase();
     let (g, s) = (cx.deps.backend.clone(), cx.deps.backend.clone());
     let auto = Binding::new(move || g.auto_update(), move |v| s.set_auto_update(v));
-    views![
-        card(views![HStack::new(views![
+    let version = format!("{} {}", cx.t("settings.version"), cx.deps.backend.app_version());
+    let whats_new = {
+        let b = cx.deps.backend.clone();
+        EmberButton::new(cx.t("common.open"), move || b.show_whats_new())
+            .kind(EmberButtonKind::Secondary)
+            .height(30.0)
+    };
+    views![group(views![
+        HStack::new(views![
             VStack::new(views![
-                title_text(&update_title(cx, &phase)),
-                Text::new(format!("{} {}", cx.t("settings.version"), cx.deps.backend.app_version()))
-                    .font(EmberType::mono(12.0))
-                    .foreground(EmberColor::TEXT3),
+                Text::new(update_title(cx, &phase)).font(EmberType::medium(14.0)).foreground(EmberColor::TEXT),
+                Text::new(version).font(EmberType::mono(12.0)).foreground(EmberColor::TEXT3),
             ])
             .alignment(HAlign::Leading)
-            .spacing(4.0),
-            Spacer::new(),
+            .spacing(3.0),
+            Spacer::min_length(16.0),
             update_action(cx, &phase),
         ])
         .alignment(VAlign::Center)
-        .spacing(12.0)]),
-        card(views![HStack::new(views![
-            Text::new(cx.t("settings.autoUpdate")).font(EmberType::regular(14.0)).foreground(EmberColor::TEXT),
-            Spacer::new(),
-            ember_toggle(auto),
-        ])]),
-    ]
+        .padding_edges(Edges::VERTICAL, 13.0),
+        row(&cx.t("settings.autoUpdate"), None, ember_toggle(auto)),
+        row(&cx.t_args("whatsnew.title", &[("v", "2.0")]), None, whats_new.into_view()),
+    ])]
 }
 
 fn update_title(cx: &Ctx, phase: &UpdaterPhase) -> String {
@@ -50,10 +51,10 @@ fn update_action(cx: &Ctx, phase: &UpdaterPhase) -> View {
     let b = cx.deps.backend.clone();
     match phase {
         UpdaterPhase::Available(_) => {
-            EmberButton::new(cx.t("update.download"), move || b.update()).kind(EmberButtonKind::Primary).height(34.0).into_view()
+            EmberButton::new(cx.t("update.download"), move || b.update()).kind(EmberButtonKind::Primary).height(30.0).into_view()
         }
         UpdaterPhase::ReadyToInstall(_) => {
-            EmberButton::new(cx.t("update.restart"), move || b.restart()).kind(EmberButtonKind::Primary).height(34.0).into_view()
+            EmberButton::new(cx.t("update.restart"), move || b.restart()).kind(EmberButtonKind::Primary).height(30.0).into_view()
         }
         UpdaterPhase::Checking | UpdaterPhase::Downloading(_) | UpdaterPhase::Installing => {
             ProgressView::spinner().control_size(ControlSize::Small)
@@ -61,7 +62,7 @@ fn update_action(cx: &Ctx, phase: &UpdaterPhase) -> View {
         UpdaterPhase::Idle | UpdaterPhase::UpToDate(_) | UpdaterPhase::Failed(_) => {
             EmberButton::new(cx.t("settings.checkUpdates"), move || b.check_now())
                 .kind(EmberButtonKind::Secondary)
-                .height(34.0)
+                .height(30.0)
                 .into_view()
         }
     }

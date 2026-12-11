@@ -5,4 +5,6 @@
 pub mod lifecycle;
 pub mod model;
 pub mod services;
+/// QA-only main-window parking for the binary's `offscreen:on|off` (dev QA runs).
+pub mod qa_park;
 pub mod ui;

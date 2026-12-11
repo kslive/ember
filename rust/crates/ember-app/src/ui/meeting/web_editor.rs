@@ -341,7 +341,7 @@ impl EditorCoordinator {
 
     /// The web view inside a fresh per-mount container (see [`EditorHostSpec`]).
     pub fn host(&self) -> View {
-        NativeView::new(Rc::new(EditorHostSpec { web: Retained::into_super(self.web.ns_view().retain()) }))
+        NativeView::new(Rc::new(EditorHostSpec { web: Some(Retained::into_super(self.web.ns_view().retain())) }))
     }
 }
 
@@ -349,17 +349,29 @@ impl EditorCoordinator {
 /// unmounted native view from its superview after mounting the new one; with the web view
 /// reused across meeting switches, removing the OLD container (not the web view itself) keeps
 /// the web view where the new mount put it.
+///
+/// The container is mounted from the pane's FIRST render, empty until the web view is loaded
+/// (`web: None`): the native view exists in the tree from the start, so content stacked above it
+/// (the skeleton and its repeating shimmer) is laid into its plane once instead of being moved to
+/// a new plane mid-animation when the editor arrives.
 struct EditorHostSpec {
-    web: Retained<NSView>,
+    web: Option<Retained<NSView>>,
 }
 
 impl EditorHostSpec {
+    /// The not-yet-loaded placeholder: the same native kind, no web view.
+    fn empty() -> View {
+        NativeView::new(Rc::new(EditorHostSpec { web: None }))
+    }
+
     fn adopt(&self, container: &NSView) {
+        let Some(web) = &self.web else { return };
         // SAFETY: plain view-hierarchy queries/mutations on the main thread.
-        let here = unsafe { self.web.superview() }.is_some_and(|s| std::ptr::eq(&*s, container));
+        let here = unsafe { web.superview() }.is_some_and(|s| std::ptr::eq(&*s, container));
         if !here {
-            self.web.setFrame(container.bounds());
-            container.addSubview(&self.web);
+            web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
+            web.setFrame(container.bounds());
+            container.addSubview(web);
         }
     }
 }
@@ -371,7 +383,6 @@ impl NativeSpec for EditorHostSpec {
     fn make(&self, _cx: &NativeCx) -> Retained<NSView> {
         let container = NSView::new(MainThreadMarker::new().expect("main thread"));
         container.setAutoresizesSubviews(true);
-        self.web.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         self.adopt(&container);
         container
     }
@@ -478,7 +489,7 @@ fn schedule_creation_step(editor: Rc<SummaryEditorModel>) {
 }
 
 /// `SummaryWebEditorView(text: $editor.text, themeJSON:, controller:, onOpenLink:, onFlushDoc:,
-/// onReady:)`. The shared web view is shown once loaded; until then a clear placeholder (the
+/// onReady:)`. The shared web view is shown once loaded; until then an empty host container (the
 /// editor is hidden behind the skeleton until `ready` + the 550 ms settle window anyway).
 pub fn summary_web_editor(editor: Rc<SummaryEditorModel>, parent: EditorParent) -> View {
     stateful(move |scope| {
@@ -522,7 +533,7 @@ pub fn summary_web_editor(editor: Rc<SummaryEditorModel>, parent: EditorParent) 
         if start {
             schedule_creation_step(editor.clone());
         }
-        Color::CLEAR.into_view()
+        EditorHostSpec::empty()
     })
 }
 

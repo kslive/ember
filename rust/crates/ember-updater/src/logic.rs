@@ -205,6 +205,41 @@ impl UpdateLogic {
             Err(e) => interval.is_zero() && e.duration().is_zero(),
         }
     }
+
+    /// One-time "What's new" decision at launch (`UpdaterService.swift:67-88` + the 2.0 showcase).
+    /// Fresh installs (not onboarded) only record the version; a launch whose version was already
+    /// announced shows nothing; the first launch of 2.x after any 1.x (or an onboarded user with no
+    /// record, i.e. a pre-1.3 history) gets the built-in 2.0 showcase; anything else fetches the
+    /// release body like 1.7.1.
+    pub fn whats_new_plan(onboarded: bool, last_announced: Option<&str>, current: &str) -> WhatsNewPlan {
+        if !onboarded {
+            return WhatsNewPlan::MarkAnnounced;
+        }
+        if last_announced == Some(current) {
+            return WhatsNewPlan::Nothing;
+        }
+        let major = |v: &str| core(v).first().copied().unwrap_or(0);
+        if major(current) == SHOWCASE_MAJOR && last_announced.is_none_or(|l| major(l) < SHOWCASE_MAJOR) {
+            return WhatsNewPlan::Showcase;
+        }
+        WhatsNewPlan::FetchNotes
+    }
+}
+
+/// Major version whose first launch shows the built-in showcase instead of the release body.
+pub const SHOWCASE_MAJOR: i64 = 2;
+
+/// What the launch-time "What's new" does ([`UpdateLogic::whats_new_plan`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhatsNewPlan {
+    /// Fresh install: record the current version as announced, show nothing.
+    MarkAnnounced,
+    /// Already announced.
+    Nothing,
+    /// Built-in "Ember 2.0" showcase (no network).
+    Showcase,
+    /// Load the GitHub release body of the current version.
+    FetchNotes,
 }
 
 #[derive(Deserialize)]
@@ -456,5 +491,23 @@ mod tests {
         assert_eq!(UpdateProgress { received: 5, total: 0 }.fraction(), 0.0);
         assert_eq!(UpdateProgress { received: 5, total: 10 }.fraction(), 0.5);
         assert_eq!(UpdateProgress { received: 20, total: 10 }.fraction(), 1.0);
+    }
+
+    #[test]
+    fn test_whats_new_plan() {
+        use WhatsNewPlan::*;
+        // 1.7.1 → 2.0.0: the showcase, once.
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("1.7.1"), "2.0.0"), Showcase);
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("2.0.0"), "2.0.0"), Nothing);
+        // skipped versions and pre-1.3 histories still get it
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("1.3.0"), "2.0.2"), Showcase);
+        assert_eq!(UpdateLogic::whats_new_plan(true, None, "2.0.0"), Showcase);
+        // fresh install: onboarding instead
+        assert_eq!(UpdateLogic::whats_new_plan(false, None, "2.0.0"), MarkAnnounced);
+        assert_eq!(UpdateLogic::whats_new_plan(false, Some("1.7.1"), "2.0.0"), MarkAnnounced);
+        // 2.x patch releases and 1.x keep the 1.7.1 release-notes card
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("2.0.0"), "2.0.1"), FetchNotes);
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("1.7.0"), "1.7.1"), FetchNotes);
+        assert_eq!(UpdateLogic::whats_new_plan(true, Some("2.1.0"), "3.0.0"), FetchNotes);
     }
 }

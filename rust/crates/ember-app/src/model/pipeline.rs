@@ -11,12 +11,12 @@ use ember_asr::final_pass::choose_final;
 use ember_audio::AudioMixer;
 use ember_core::{
     MeetingSummary, ProcessingProgress, ProcessingStage, SettingsStore, SummaryMarkdown, SummaryTemplates, ToastTone,
-    TranscriptSegment, TranscriptSource, TranscriptionCatalog,
+    TranscriptSegment, TranscriptSource, TranscriptionCatalog, TranscriptionEngine,
 };
-use ember_summary::SummaryStatus;
+use ember_summary::{CloudCredential, CloudProvider, SummaryStatus};
 
 use super::runtime::{self, run_blocking};
-use super::{AppModel, QueuedJob, QueuedWork, log, summary_repo, tr, whisper_lang};
+use super::{AppModel, QueuedJob, QueuedWork, log, summary_repo, tr, ui_lang};
 
 fn has_speech(text: &str) -> bool {
     ember_asr::TranscriptionService::has_speech(text)
@@ -71,7 +71,7 @@ impl AppModel {
         remove(&system);
         self.inner.borrow_mut().deferred_queue.push(QueuedJob {
             meeting_id: id.to_string(),
-            work: QueuedWork::Full { mic16k: w_mic, sys16k: w_sys, lang: whisper_lang() },
+            work: QueuedWork::Full { mic16k: w_mic, sys16k: w_sys },
         });
         self.refresh_queued_stages();
     }
@@ -125,7 +125,7 @@ impl AppModel {
         });
         self.inner.borrow_mut().draining_job = Some(job.clone());
         match job.work {
-            QueuedWork::Full { mic16k, sys16k, lang } => {
+            QueuedWork::Full { mic16k, sys16k } => {
                 let (m16, s16) = (mic16k.clone(), sys16k.clone());
                 let (mic_s, sys_s) = run_blocking("decode16k", move || {
                     (
@@ -135,7 +135,7 @@ impl AppModel {
                 })
                 .await;
                 let live_final = self.store.borrow().transcript(&id);
-                self.process(id.clone(), live_final, mic_s, sys_s, mic16k, sys16k, true, Some(lang)).await;
+                self.process(id.clone(), live_final, mic_s, sys_s, mic16k, sys16k, true).await;
             }
             QueuedWork::SummaryOnly => {
                 let mut requeued = false;
@@ -146,7 +146,7 @@ impl AppModel {
                 {
                     self.set_stage(&id, ProcessingStage::Summarize, 1, 1);
                     if self.make_summary(&id, &text, &repo).await {
-                        self.notify("Summary ready", "Саммари готово", "摘要已就绪");
+                        self.notify("Summary ready", "Саммари готово");
                         self.show_toast(tr("toast.summaryReady"), ToastTone::Good);
                     } else if self.requeue_if_interrupted(&id, QueuedWork::SummaryOnly) {
                         requeued = true;
@@ -210,10 +210,8 @@ impl AppModel {
         mic: Option<PathBuf>,
         system: Option<PathBuf>,
         from_queue: bool,
-        lang_override: Option<String>,
     ) {
-        let requeued =
-            self.process_body(&id, live_final, mic_samples, system_samples, mic, system, from_queue, lang_override).await;
+        let requeued = self.process_body(&id, live_final, mic_samples, system_samples, mic, system, from_queue).await;
         if !requeued {
             self.clear_processing(&id);
         }
@@ -231,9 +229,7 @@ impl AppModel {
         mic: Option<PathBuf>,
         system: Option<PathBuf>,
         from_queue: bool,
-        lang_override: Option<String>,
     ) -> bool {
-        let lang = lang_override.unwrap_or_else(whisper_lang);
         let plan = ProcessingStage::plan(SettingsStore::auto_summary_on() && summary_repo().is_some());
         let enter_stage = |stage: ProcessingStage| {
             if let Some(i) = plan.iter().position(|s| *s == stage) {
@@ -248,24 +244,25 @@ impl AppModel {
             self.store.borrow_mut().save_transcript(id, &segs);
             self.bump_revision();
         }
-        let full = || QueuedWork::Full { mic16k: mic.clone(), sys16k: system.clone(), lang: lang.clone() };
+        let full = || QueuedWork::Full { mic16k: mic.clone(), sys16k: system.clone() };
         if from_queue && self.requeue_if_interrupted(id, full()) {
             return true;
         }
 
         // 2. Re-pass both complete capture tracks (`ensureLoaded`, `clearAbort`, `async let` × 2).
         let model_id = SettingsStore::current_whisper_model_id();
-        let engine = TranscriptionCatalog::engine(&model_id);
+        // `currentWhisperModelId()` only yields catalog ids.
+        let engine = TranscriptionCatalog::engine(&model_id).unwrap_or(TranscriptionEngine::TinyASR);
         let (mic_segs, sys_segs) = {
             let asr = self.asr.clone();
-            let (model, mid, lng) = (model_id.clone(), id.to_string(), lang.clone());
+            let (model, mid) = (model_id.clone(), id.to_string());
             let samples = (mic_samples.clone(), system_samples.clone());
             run_blocking("final-pass", move || {
                 asr.ensure_loaded(&model);
                 asr.clear_abort();
                 std::thread::scope(|s| {
-                    let mic = s.spawn(|| asr.transcribe_channel(&samples.0, &mid, TranscriptSource::Mic, &lng, engine));
-                    let sys = asr.transcribe_channel(&samples.1, &mid, TranscriptSource::System, &lng, engine);
+                    let mic = s.spawn(|| asr.transcribe_channel(&samples.0, &mid, TranscriptSource::Mic, engine));
+                    let sys = asr.transcribe_channel(&samples.1, &mid, TranscriptSource::System, engine);
                     (mic.join().unwrap_or_default(), sys)
                 })
             })
@@ -289,8 +286,8 @@ impl AppModel {
             let audio = run_blocking("mix", move || AudioMixer::mix(m.as_deref(), s.as_deref(), &mixed)).await;
             if let Some(url) = audio.or_else(|| mic.clone()).or_else(|| system.clone()) {
                 let asr = self.asr.clone();
-                let (mid, lng, u) = (id.to_string(), lang.clone(), url.clone());
-                segs = run_blocking("transcribe-file", move || asr.transcribe_url(&u, &mid, &lng, false)).await;
+                let (mid, u) = (id.to_string(), url.clone());
+                segs = run_blocking("transcribe-file", move || asr.transcribe_url(&u, &mid)).await;
                 let _ = std::fs::remove_file(&url);
             }
         }
@@ -314,7 +311,7 @@ impl AppModel {
             }
             enter_stage(ProcessingStage::Summarize);
             if self.make_summary(id, &text, &repo).await {
-                self.notify("Summary ready", "Саммари готово", "摘要已就绪");
+                self.notify("Summary ready", "Саммари готово");
                 self.show_toast(tr("toast.summaryReady"), ToastTone::Good);
             } else if Self::deferred_active() && self.requeue_if_interrupted(id, QueuedWork::SummaryOnly) {
                 return true;
@@ -359,7 +356,7 @@ impl AppModel {
     }
 
     async fn make_summary_body(self: &Rc<Self>, id: &str, text: &str, repo: &str) -> bool {
-        let lang = whisper_lang();
+        let lang = ui_lang();
         let template_id = self
             .meeting(id)
             .map(|m| m.template_id)
@@ -407,23 +404,34 @@ impl AppModel {
         false
     }
 
-    /// `cloudSummary(text:lang:systemOverride:)` (AM:848-864).
+    /// `cloudSummary(text:lang:systemOverride:)` (AM:848-864) on the active cloud provider
+    /// (`ember.summaryEngine`; 1.x installs: DeepSeek iff it has a key). Any failure → toast +
+    /// `None` (the caller falls back to the local model).
     async fn cloud_summary(self: &Rc<Self>, text: &str, lang: &str, system_override: Option<String>) -> Option<String> {
-        let key = self.platform.deepseek_key()?;
+        let provider = SettingsStore::active_cloud_provider(|p| self.platform.cloud_key(p).is_some())?;
+        let cred = CloudCredential {
+            provider,
+            key: self.platform.cloud_key(provider)?,
+            region: SettingsStore::cloud_region_static(provider),
+        };
         let summary = self.summary.clone();
-        let stored = SettingsStore::deepseek_model_id();
+        let stored = SettingsStore::cloud_model_id(provider);
         let (t, l) = (text.to_string(), lang.to_string());
         let cancel = runtime::cancel_token();
-        let result = run_blocking("deepseek", move || -> Result<Option<String>, String> {
-            let Some(model) = summary.resolve_cloud_model(&key, stored.as_deref(), false, &cancel)? else { return Ok(None) };
-            summary.summarize_cloud(&key, &model, &t, &l, system_override.as_deref(), &cancel).map(Some)
+        let result = run_blocking("cloud-summary", move || -> Result<Option<String>, String> {
+            let Some(model) = summary.resolve_cloud_model(&cred, stored.as_deref(), false, &cancel)? else { return Ok(None) };
+            summary.summarize_cloud(&cred, &model, &t, &l, system_override.as_deref(), &cancel).map(Some)
         })
         .await;
         match result {
             Ok(md) => md,
             Err(e) => {
-                log().error(&format!("deepseek failed → local fallback: {e}"));
-                self.show_toast(tr("toast.deepseekFellBack"), ToastTone::Warn);
+                log().error(&format!("{} failed → local fallback: {e}", provider.id()));
+                let toast = match provider {
+                    CloudProvider::DeepSeek => "toast.deepseekFellBack",
+                    CloudProvider::Glm => "toast.glmFellBack",
+                };
+                self.show_toast(tr(toast), ToastTone::Warn);
                 None
             }
         }

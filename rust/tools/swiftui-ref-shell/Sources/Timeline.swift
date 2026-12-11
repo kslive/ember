@@ -1,5 +1,7 @@
-// `swiftui-ref-shell timeline <outdir> [ru|en]`: frame captures of the ORIGINAL RecordingView over the
-// same scripted timeline as the Rust capture (hypothesis update + timer tick, then a tick mid-scroll).
+// `swiftui-ref-shell timeline <outdir> <scenario|all>`: frame captures of the ORIGINAL RecordingView
+// over scripted live-transcript scenarios, mirrored 1:1 by the Rust driver
+// rust/crates/ember-visual-diff/examples/shell_timeline.rs (same texts, ids, schedule).
+// Scenarios: silence, reveal, final, overflow. Frames: `swift_<scenario>_<ms>.png` (2×).
 import AppKit
 import AudioService
 import Core
@@ -16,7 +18,9 @@ struct TimelineRoot: View {
     var body: some View { RecordingView(engine: engine, segments: model.segments, onStop: {}) }
 }
 
-@MainActor func captureLayer(_ host: NSView, _ w: CGFloat, _ h: CGFloat, to url: URL) {
+/// Renders the presentation tree; PNGs are encoded after the run (encoding between frames would
+/// let wall-clock animations run ahead of the scripted clock).
+@MainActor func captureLayer(_ host: NSView, _ w: CGFloat, _ h: CGFloat) -> CGImage {
     host.layoutSubtreeIfNeeded()
     host.display()
     CATransaction.flush()
@@ -27,31 +31,80 @@ struct TimelineRoot: View {
     ctx.translateBy(x: 0, y: h)
     ctx.scaleBy(x: 1, y: -1)
     (host.layer!.presentation() ?? host.layer!).render(in: ctx)
-    let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
-    try! rep.representation(using: .png, properties: [:])!.write(to: url)
+    return ctx.makeImage()!
 }
 
-@MainActor func runTimeline(dir: URL, lang: AppLanguage) {
-    let w: CGFloat = 760, h: CGFloat = 640
-    let ru = lang == .ru
-    let a = ru ? "Всем привет, начинаем планёрку." : "Hi everyone, let's start."
-    let b = ru ? "Да, у меня обновления по релизу." : "Yes, I have release updates."
-    let c0 = ru ? "Расходы на" : "Marketing spend"
-    let c1 = ru ? "Расходы на маркетинг выросли на двадцать процентов за квартал"
-        : "Marketing spend grew by twenty percent over the quarter"
-    func seg(_ id: String, _ t: String, _ s: Double, _ src: TranscriptSource) -> TranscriptSegment {
-        TranscriptSegment(id: id, meetingId: "live", text: t, startSeconds: s, endSeconds: s + 5, source: src)
+enum Script {
+    static let short = "Расходы на"
+    static let long = "Расходы на маркетинг выросли на двадцать процентов за квартал, и основную часть съели контекстная реклама и два больших офлайн-мероприятия в Москве"
+    static let longFinal = "Расходы на маркетинг выросли на двадцать процентов за квартал, основную часть съели контекстная реклама и два больших офлайн-мероприятия в Москве."
+    static let next = "А по срокам что у нас?"
+    static func filler(_ i: Int) -> String {
+        "Реплика номер \(i): обсуждаем план релиза, сроки и кто за что отвечает на этой неделе."
     }
-    let model = TimelineModel([seg("s1", a, 1, .mic), seg("s2", b, 2, .system), seg("s3", c0, 3, .mic)])
-    let engine = RecordingEngine(status: .recording, elapsed: 3, levels: Array(repeating: 0.3, count: 15))
+    static func seg(_ id: String, _ t: String, _ s: Double, _ src: TranscriptSource) -> TranscriptSegment {
+        TranscriptSegment(id: id, meetingId: "live", text: t, startSeconds: s, endSeconds: s + 4, source: src)
+    }
+    static var base: [TranscriptSegment] {
+        [seg("s1", "Всем привет, начинаем планёрку.", 1, .mic), seg("s2", "Да, у меня обновления по релизу.", 5, .system)]
+    }
+}
+
+struct Scenario {
+    let segments: [TranscriptSegment]
+    let preroll: Double
+    let steps: [(Double, (TimelineModel, RecordingEngine) -> Void)]
+    let every: Double
+    let duration: Double
+}
+
+func scenario(_ name: String) -> Scenario {
+    switch name {
+    case "silence":
+        return Scenario(segments: [], preroll: 0, steps: [
+            (1, { _, e in e.elapsed = 1 }), (2, { _, e in e.elapsed = 2 }), (3, { _, e in e.elapsed = 3 }),
+        ], every: 0.1, duration: 3)
+    case "reveal":
+        return Scenario(segments: Script.base, preroll: 1, steps: [
+            (0, { m, _ in m.segments.append(Script.seg("s3", Script.short, 9, .mic)) }),
+            (0.6, { m, _ in m.segments[2].text = Script.long }),
+        ], every: 0.05, duration: 1.6)
+    case "reveal_sparse":
+        let r = scenario("reveal")
+        return Scenario(segments: r.segments, preroll: r.preroll, steps: r.steps, every: 0.2, duration: r.duration)
+    case "final":
+        return Scenario(segments: Script.base + [Script.seg("s3", Script.long, 9, .mic)], preroll: 2, steps: [
+            (0, { m, _ in
+                m.segments[2].text = Script.longFinal
+                m.segments.append(Script.seg("s4", Script.next, 17, .system))
+            }),
+        ], every: 0.05, duration: 1.0)
+    case "overflow":
+        let s = (0..<12).map { i in
+            Script.seg("f\(i)", Script.filler(i), 2 + 4 * Double(i), i % 2 == 0 ? .mic : .system)
+        }
+        return Scenario(segments: s, preroll: 2, steps: [
+            (0, { m, _ in m.segments.append(Script.seg("f12", Script.filler(12), 50, .mic)) }),
+        ], every: 0.03, duration: 0.6)
+    default:
+        fatalError("unknown scenario \(name)")
+    }
+}
+
+@MainActor func runTimeline(dir: URL, name: String) {
+    let w: CGFloat = 760, h: CGFloat = 640
+    let sc = scenario(name)
+    let model = TimelineModel(sc.segments)
+    let engine = RecordingEngine(status: .recording, elapsed: 0, levels: Array(repeating: 0.3, count: 15))
     let root = TimelineRoot(model: model, engine: engine)
         .frame(width: w, height: h, alignment: .topLeading)
         .background(Color(red: 0x0E / 255, green: 0x0E / 255, blue: 0x10 / 255))
         .environment(\.colorScheme, .dark)
-        .environmentObject(LocaleManager(language: lang))
+        .environmentObject(LocaleManager(language: .ru))
     let host = NSHostingView(rootView: root)
     host.wantsLayer = true
     host.appearance = NSAppearance(named: .darkAqua)
+    // Parked far off screen, ordered back only (never key, never activated), closed at the end.
     let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: w, height: h), styleMask: [.borderless],
                        backing: .buffered, defer: false)
     win.isReleasedWhenClosed = false
@@ -59,15 +112,26 @@ struct TimelineRoot: View {
     win.contentView = host
     win.orderBack(nil)
     defer { win.orderOut(nil); win.close() }
-    RunLoop.main.run(until: Date().addingTimeInterval(1.0))
-    captureLayer(host, w, h, to: dir.appendingPathComponent("swift_t0_settled.png"))
-    model.segments[2].text = c1
-    engine.elapsed = 4
-    var t = 0.0
-    for (i, dt) in [0.02, 0.04, 0.04, 0.05, 0.05, 0.1, 0.2, 0.5].enumerated() {
-        if i == 3 { engine.elapsed = 5 }
-        RunLoop.main.run(until: Date().addingTimeInterval(dt))
-        t += dt
-        captureLayer(host, w, h, to: dir.appendingPathComponent(String(format: "swift_t%03d.png", Int((t * 1000).rounded()))))
+    if sc.preroll > 0 { RunLoop.main.run(until: Date().addingTimeInterval(sc.preroll)) }
+    // Same wall clock as the Rust driver: apply due steps, run one interval (16 ms first), capture,
+    // label with the real elapsed time.
+    var frames: [(URL, CGImage)] = []
+    let t0 = Date()
+    var next = 0, first = true
+    while true {
+        let now = Date().timeIntervalSince(t0)
+        if now > sc.duration + sc.every { break }
+        while next < sc.steps.count, sc.steps[next].0 <= now + 1e-9 {
+            sc.steps[next].1(model, engine)
+            next += 1
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(first ? 0.016 : sc.every))
+        first = false
+        let clock = Date().timeIntervalSince(t0)
+        frames.append((dir.appendingPathComponent(String(format: "swift_%@_%04d.png", name, Int((clock * 1000).rounded()))),
+                       captureLayer(host, w, h)))
+    }
+    for (url, img) in frames {
+        try! NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])!.write(to: url)
     }
 }

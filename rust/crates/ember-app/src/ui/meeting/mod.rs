@@ -47,7 +47,7 @@ pub fn editor(model: &Rc<AppModel>) -> Rc<SummaryEditorModel> {
 pub fn meeting_detail_container(ctx: &ShellCtx, meeting: Meeting) -> View {
     let ctx = ctx.clone();
     stateful(move |scope| {
-        let segments: State<Vec<TranscriptSegment>> = scope.state(Vec::new);
+        let segments: State<Rc<[TranscriptSegment]>> = scope.state(|| Rc::from(Vec::new()));
         let summary: State<Option<MeetingSummary>> = scope.state(|| None);
         let model = ctx.model.clone();
         let editor = editor(&model);
@@ -80,7 +80,7 @@ pub fn meeting_detail_container(ctx: &ShellCtx, meeting: Meeting) -> View {
         };
         let (m, mtg) = (model.clone(), meeting.clone());
         meeting_details_view(props).task(task_key, move || {
-            segments.set(m.transcript(&mtg.id));
+            segments.set(m.transcript(&mtg.id).into());
             let s = m.summary(&mtg.id);
             summary.set(s.clone());
             if let Some(s) = s.filter(|s| !s.markdown.is_empty()) {

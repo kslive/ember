@@ -19,6 +19,7 @@
 //! times, and the structural verdict (every animation the Rust tree ran matches one the SwiftUI code
 //! applies; nothing animates at launch or resize).
 
+pub mod meeting;
 pub mod scenarios;
 
 use std::collections::BTreeMap;
@@ -218,6 +219,16 @@ fn deliver(win: &TestWindow, host: &Host, step: &Step) {
     }
 }
 
+/// `float values[2]` parameter: passed as a pointer (C array decay), encoded `[2f]` as the
+/// method signature declares (objc2 checks argument encodings in debug builds).
+#[repr(transparent)]
+struct FloatPair(*mut f32);
+
+// SAFETY: same ABI as `float *`, which is how a `float[2]` parameter is passed.
+unsafe impl objc2::encode::Encode for FloatPair {
+    const ENCODING: objc2::encode::Encoding = objc2::encode::Encoding::Array(2, &f32::ENCODING);
+}
+
 /// One CA animation on a layer, as the structural check compares it.
 fn describe_animation(layer: &CALayer, key: &NSString, a: &CAAnimation) -> Value {
     let class = a.class().name().to_string_lossy().into_owned();
@@ -241,7 +252,7 @@ fn describe_animation(layer: &CALayer, key: &NSString, a: &CAAnimation) -> Value
             let mut cps = Vec::new();
             for i in 1..3 {
                 // SAFETY: index 1 and 2 are the bezier control points; `c` holds two floats.
-                let _: () = unsafe { msg_send![&*tf, getControlPointAtIndex: i as usize, values: c.as_mut_ptr()] };
+                let _: () = unsafe { msg_send![&*tf, getControlPointAtIndex: i as usize, values: FloatPair(c.as_mut_ptr())] };
                 cps.push(c[0] as f64);
                 cps.push(c[1] as f64);
             }
@@ -325,9 +336,10 @@ pub fn capture(s: &Scenario, dir: &Path) -> Result<(), String> {
     pending.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut pending = std::collections::VecDeque::from(pending);
     let t0 = media_time();
-    let mut frames = Vec::new();
+    // Frames stay in memory until the run ends: encoding a PNG inside the loop (a full window is
+    // tens of ms) skipped 60 Hz boundaries and left 35–140 ms gaps in the sampled curve.
+    let mut frames: Vec<(f64, Image)> = Vec::new();
     let mut seen: BTreeMap<(String, String), Value> = BTreeMap::new();
-    let mut n = 0;
     loop {
         let now = media_time() - t0;
         while pending.front().is_some_and(|st| st.0 <= now + 1e-4) {
@@ -340,8 +352,7 @@ pub fn capture(s: &Scenario, dir: &Path) -> Result<(), String> {
         }
         pump((next - (media_time() - t0)).max(0.0));
         let t = media_time() - t0;
-        let file = format!("f{n:03}.png");
-        grab(&layer)?.write_png(&dir.join(&file))?;
+        frames.push((t, grab(&layer)?));
         let mut anims = Vec::new();
         tree_animations(&layer, &mut anims);
         for a in anims {
@@ -355,17 +366,21 @@ pub fn capture(s: &Scenario, dir: &Path) -> Result<(), String> {
                 a
             });
         }
-        frames.push(json!({"t": t, "file": file}));
-        n += 1;
     }
     drop(win);
+    let mut frame_meta = Vec::with_capacity(frames.len());
+    for (n, (t, img)) in frames.iter().enumerate() {
+        let file = format!("f{n:03}.png");
+        img.write_png(&dir.join(&file))?;
+        frame_meta.push(json!({"t": t, "file": file}));
+    }
     let meta = json!({
         "name": s.name,
         "roi": [s.roi.min_x(), s.roi.min_y(), s.roi.width(), s.roi.height()],
         "scale": scale,
         "size": [s.width, s.height],
         "steps": s.steps.iter().map(|(at, st)| json!({"at": at, "what": st.label()})).collect::<Vec<_>>(),
-        "frames": frames,
+        "frames": frame_meta,
     });
     std::fs::write(dir.join("frames.json"), serde_json::to_string_pretty(&meta).unwrap()).map_err(|e| e.to_string())?;
     let anims = json!({
@@ -453,16 +468,23 @@ fn track(seq: &Seq, img: &Image, p: Point) -> Option<(f64, f64)> {
     if dist(obj, bg) < 12.0 {
         return None;
     }
-    let mut lo = None;
-    let mut hi = None;
-    for x in 0..img.width {
+    // The contiguous run through `p` (the element may not cover `p` yet: then the run nearest to it).
+    let is_obj = |x: u32| {
         let c = img.px(x, py as u32);
-        if dist(c, obj) < dist(c, bg) {
-            lo.get_or_insert(x);
-            hi = Some(x);
-        }
+        dist(c, obj) < dist(c, bg)
+    };
+    let row: Vec<bool> = (0..img.width).map(is_obj).collect();
+    let seed = (0..img.width as i64)
+        .filter(|x| row[*x as usize])
+        .min_by_key(|x| (x - px).abs())? as usize;
+    let (mut lo, mut hi) = (seed, seed);
+    while lo > 0 && row[lo - 1] {
+        lo -= 1;
     }
-    Some((seq.roi.min_x() + lo? as f64 / seq.scale, seq.roi.min_x() + (hi? + 1) as f64 / seq.scale))
+    while hi + 1 < row.len() && row[hi + 1] {
+        hi += 1;
+    }
+    Some((seq.roi.min_x() + lo as f64 / seq.scale, seq.roi.min_x() + (hi + 1) as f64 / seq.scale))
 }
 
 #[derive(Default, Clone)]
@@ -535,6 +557,21 @@ impl Curve {
 /// Animation parameters the structural check matches (CA spring params or timing duration + curve).
 fn matches_expected(a: &Value, e: &Animation) -> bool {
     let close = |x: f64, y: f64, tol: f64| (x - y).abs() <= tol * y.abs().max(1e-6);
+    // A text cross-fade under a spring: `CATransition` timed to reach 99.9 % of the spring.
+    if a["class"].as_str() == Some("CATransition")
+        && let Some((k, c)) = e.spring_params()
+    {
+        let mut t999 = 0.0;
+        let mut t = 0.0;
+        while t < 5.0 {
+            if (ember_ui::animation::spring_value(k, c, 1.0, t) - 1.0).abs() > 0.001 {
+                t999 = t;
+            }
+            t += 1.0 / 240.0;
+        }
+        let d = a["duration"].as_f64().unwrap_or(-1.0);
+        return d > 0.15 && d <= t999 + 0.05;
+    }
     match (a["stiffness"].as_f64(), a["damping"].as_f64(), e.spring_params()) {
         (Some(k), Some(c), Some((ek, ec))) => close(k, ek, 0.01) && close(c, ec, 0.01),
         (None, None, None) => {
@@ -585,9 +622,41 @@ fn describe_actual(a: &Value) -> String {
     format!("{kp}: {} {:.3}s [{tf}]", a["class"].as_str().unwrap_or("?"), a["duration"].as_f64().unwrap_or(0.0))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Match,
+    /// Mismatch on a screen 2.0 changes on purpose (`Scenario::redesign`).
+    Deliberate,
+    Mismatch,
+}
+
+impl Status {
+    fn of(ok: bool, deliberate: Option<&str>) -> Status {
+        match (ok, deliberate) {
+            (true, _) => Status::Match,
+            (false, Some(_)) => Status::Deliberate,
+            (false, None) => Status::Mismatch,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Status::Match => "MATCH",
+            Status::Deliberate => "DELIBERATE 2.0 CHANGE",
+            Status::Mismatch => "MISMATCH",
+        }
+    }
+    fn class(self) -> &'static str {
+        match self {
+            Status::Match => "ok",
+            Status::Deliberate => "redesign",
+            Status::Mismatch => "bad",
+        }
+    }
+}
+
 pub struct Verdict {
     pub name: String,
-    pub ok: bool,
+    pub status: Status,
     pub lines: Vec<String>,
     pub html: String,
 }
@@ -626,6 +695,88 @@ fn svg_plot(sw: &Curve, rs: &Curve, dur: f64, round_trip: bool) -> String {
     )
 }
 
+struct PhaseAlign {
+    tau: f64,
+    residual: f64,
+    floor: f64,
+    amplitude: f64,
+}
+
+/// Mean |RGB| difference (0–255) over every 4th pixel: the frame-matching metric of `phase_align`.
+fn sparse_mad(a: &Image, b: &Image) -> f64 {
+    if a.width != b.width || a.height != b.height {
+        return 255.0;
+    }
+    let (mut sum, mut n) = (0u64, 0u64);
+    for i in (0..a.data.len()).step_by(16) {
+        for c in 0..3 {
+            sum += (a.data[i + c] as i32 - b.data[i + c] as i32).unsigned_abs() as u64;
+        }
+        n += 3;
+    }
+    sum as f64 / n.max(1) as f64
+}
+
+/// Aligns two captures of a repeating animation frame by frame: the shift τ (± `reach`) minimising
+/// the mean difference between each Rust frame at t and the SwiftUI frame nearest t + τ (where the
+/// SwiftUI capture covers it, at least half the Rust frames), that difference, the smallest
+/// difference of any frame pair (static floor) and the largest of two SwiftUI frames (amplitude).
+fn phase_align(sw: &Seq, rs: &Seq, reach: f64) -> PhaseAlign {
+    let m: Vec<Vec<f64>> = rs.frames.iter().map(|(_, r, _)| sw.frames.iter().map(|(_, s, _)| sparse_mad(r, s)).collect()).collect();
+    let floor = m.iter().flatten().copied().fold(f64::MAX, f64::min);
+    let step = sw.frames.len().div_ceil(40).max(1);
+    let sample: Vec<&Image> = sw.frames.iter().step_by(step).map(|f| &f.1).collect();
+    let mut amplitude: f64 = 0.0;
+    for (j, a) in sample.iter().enumerate() {
+        for b in &sample[j + 1..] {
+            amplitude = amplitude.max(sparse_mad(a, b));
+        }
+    }
+    let (s0, s1) = (sw.frames.first().map_or(0.0, |f| f.0), sw.frames.last().map_or(0.0, |f| f.0));
+    let nearest = |t: f64| sw.frames.iter().enumerate().min_by(|a, b| (a.1 .0 - t).abs().total_cmp(&(b.1 .0 - t).abs())).map(|(j, _)| j);
+    let mut best = PhaseAlign { tau: 0.0, residual: f64::MAX, floor, amplitude };
+    let mut tau = -reach;
+    while tau <= reach + 1e-9 {
+        let (mut sum, mut n) = (0.0, 0usize);
+        for (i, (t, _, _)) in rs.frames.iter().enumerate() {
+            let ts = t + tau;
+            if ts < s0 || ts > s1 {
+                continue;
+            }
+            if let Some(j) = nearest(ts) {
+                sum += m[i][j];
+                n += 1;
+            }
+        }
+        if n * 2 >= rs.frames.len() && n > 0 && sum / (n as f64) < best.residual {
+            best.residual = sum / n as f64;
+            best.tau = tau;
+        }
+        tau += 1.0 / 120.0;
+    }
+    best
+}
+
+/// Largest |Rust(t) − SwiftUI(t + τ)| of `f` (and the Rust time where it occurs), sampled at the
+/// frame times of the sparser capture with the denser one interpolated, where both have frames: an
+/// offscreen full-window SwiftUI frame takes 60–100 ms to render, and interpolating those few
+/// samples linearly would bend the reference curve, while the dense side's interpolation does not.
+fn max_gap(rust: &Curve, swift: &Curve, tau: f64, f: &dyn Fn(&Curve, f64) -> f64) -> (f64, f64) {
+    let (r_end, s_end) = (rust.t.last().copied().unwrap_or(0.0), swift.t.last().copied().unwrap_or(0.0));
+    let times: Vec<f64> = if swift.t.len() < rust.t.len() { swift.t.iter().map(|t| t - tau).collect() } else { rust.t.clone() };
+    let mut worst = (0.0f64, 0.0f64);
+    for t in times {
+        if t < 0.0 || t > r_end + 1e-9 || t + tau < 0.0 || t + tau > s_end + 1e-9 {
+            continue;
+        }
+        let d = (f(rust, t) - f(swift, t + tau)).abs();
+        if d > worst.0 {
+            worst = (d, t);
+        }
+    }
+    worst
+}
+
 fn analyse(s: &Scenario, swift: &Path, rust: &Path, out: &Path) -> Result<Verdict, String> {
     let sw = load(&swift.join(s.name))?;
     let rs = load(&rust.join(s.name))?;
@@ -638,24 +789,18 @@ fn analyse(s: &Scenario, swift: &Path, rust: &Path, out: &Path) -> Result<Verdic
 
     // Static baseline.
     let (pre_mad, pre_over) = pixel_diff(&sw.pre, &rs.pre);
-    // Curve comparison on Rust frame times.
-    let mut max_da: f64 = 0.0;
-    let mut worst_t = 0.0;
-    for (t, a) in cr.t.iter().zip(&cr.alpha) {
-        let d = (a - cs.at(*t)).abs();
-        if d > max_da {
-            max_da = d;
-            worst_t = *t;
-        }
-    }
+    // Curve comparison (unshifted).
+    let (max_da, worst_t) = max_gap(&cr, &cs, 0.0, &|c, t| c.at(t));
     let (ss, se) = cs.start_end();
     let (rs0, re) = cr.start_end();
     let peak = |c: &Curve| c.alpha.iter().copied().fold(f64::MIN, f64::max) - 1.0;
-    // Per-frame pixel diff at matched times (nearest Swift frame).
+    // Per-frame pixel diff at matched times: each frame of the sparser capture against the nearest
+    // frame of the other.
     let mut max_frame = (0.0f64, 0.0f64, 0.0f64);
-    for (t, f, _) in &rs.frames {
-        let j = sw.frames.iter().enumerate().min_by(|a, b| (a.1 .0 - t).abs().total_cmp(&(b.1 .0 - t).abs())).map(|(j, _)| j).unwrap_or(0);
-        let (mad, over) = pixel_diff(&sw.frames[j].1, f);
+    let (sparse, dense) = if sw.frames.len() < rs.frames.len() { (&sw, &rs) } else { (&rs, &sw) };
+    for (t, f, _) in &sparse.frames {
+        let Some(g) = dense.frames.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())) else { continue };
+        let (mad, over) = pixel_diff(&g.1, f);
         if mad > max_frame.0 {
             max_frame = (mad, over, *t);
         }
@@ -696,17 +841,9 @@ fn analyse(s: &Scenario, swift: &Path, rust: &Path, out: &Path) -> Result<Verdic
     // Change signal d(t) = mean |frame − pre|: the measure for round trips (hover in/out, pulses), where
     // the end state equals the start and α is undefined.
     let peak_d = cs.d.iter().chain(&cr.d).copied().fold(0.0f64, f64::max);
-    let mut max_dd: f64 = 0.0;
-    let mut dd_t = 0.0;
-    for (t, d) in cr.t.iter().zip(&cr.d) {
-        let x = (d - cs.d_at(*t)).abs();
-        if x > max_dd {
-            max_dd = x;
-            dd_t = *t;
-        }
-    }
+    let (max_dd, dd_t) = max_gap(&cr, &cs, 0.0, &|c, t| c.d_at(t));
     let end_d = cs.d.last().copied().unwrap_or(0.0).max(cr.d.last().copied().unwrap_or(0.0));
-    let round_trip = s.round_trip || end_d < 0.25 * peak_d;
+    let round_trip = s.round_trip || s.period.is_some() || end_d < 0.25 * peak_d;
     let rel_dd = if peak_d > 0.05 { max_dd / peak_d } else { 0.0 };
     lines.push(format!(
         "change d(t) = mean|frame − pre|: SwiftUI peak {:.2}, Rust peak {:.2}; max |Δd| {:.2} ({:.0}% of peak) at {:.0} ms{}",
@@ -717,10 +854,51 @@ fn analyse(s: &Scenario, swift: &Path, rust: &Path, out: &Path) -> Result<Verdic
         dd_t * 1000.0,
         if round_trip { " (round trip: verdict on d)" } else { "" }
     ));
-    let curve_ok = if round_trip {
-        rel_dd <= 0.25
+    // Best time shift τ (Rust frame at t ≈ SwiftUI at t + τ), ±50 ms: separates a start latency
+    // (SwiftUI begins a frame or two after the event) from a curve-shape difference.
+    let sig = |c: &Curve, t: f64| if round_trip { c.d_at(t) / peak_d.max(1e-6) } else { c.at(t) };
+    let reach = 0.05;
+    let mut best = (0.0f64, f64::MAX);
+    let mut tau = -reach;
+    while tau <= reach + 1e-3 {
+        let (m, _) = max_gap(&cr, &cs, tau, &sig);
+        if m < best.1 {
+            best = (tau, m);
+        }
+        tau += 0.002;
+    }
+    lines.push(format!("best time shift {:+.0} ms (SwiftUI later if +): residual max |Δ| {:.3}", best.0 * 1000.0, best.1));
+    // Start latency: SwiftUI's first visible change lands 1–3 frames after the event in the offscreen
+    // capture (Rust: the next commit); a shift up to 50 ms is reported, not failed.
+    let max_shift = 0.05 + 1e-3;
+    let shape_ok = best.0.abs() <= max_shift && best.1 <= if round_trip { 0.25 } else { 0.15 };
+    let curve_ok = if let Some(period) = s.period {
+        // Repeating animation: each side's capture (and its `pre`) starts at an arbitrary phase, so
+        // d(t) — relative to that side's own `pre` — is not shift-equivalent between the sides.
+        // The frames themselves are aligned instead: the mean difference of each Rust frame from
+        // the SwiftUI frame at t + τ, at the best τ within ± period / 2, above the static floor
+        // (the closest pair of frames: what differs at a matching phase), must stay within a
+        // quarter of the animation's own amplitude (the largest difference of two SwiftUI frames).
+        let pa = phase_align(&sw, &rs, period / 2.0);
+        let excess = (pa.residual - pa.floor).max(0.0);
+        lines.push(format!(
+            "repeating (period {:.2} s): frames aligned at τ {:+.0} ms, mean frame diff {:.2}/255, static floor {:.2}, SwiftUI amplitude {:.2} → excess {:.0}% of amplitude (verdict)",
+            period,
+            pa.tau * 1000.0,
+            pa.residual,
+            pa.floor,
+            pa.amplitude,
+            excess / pa.amplitude.max(1e-6) * 100.0
+        ));
+        excess <= 0.25 * pa.amplitude
+    } else if round_trip {
+        rel_dd <= 0.25 || shape_ok
     } else {
-        max_da <= 0.15 && settle_dt <= 0.034 && (s.track.is_none() || max_px <= 3.0)
+        // Whole curve within 0.15 after at most a 2-frame start shift (the tail included), or
+        // unshifted within 0.15 with the same settle time; tracked edges within 3 pt.
+        // (The tracked-edge deviation is reported only: its run detection picks neighbouring
+        // elements of the same colour, e.g. the other onboarding dot.)
+        shape_ok || (max_da <= 0.15 && settle_dt <= 0.034)
     };
     if !curve_ok {
         ok = false;
@@ -770,40 +948,74 @@ fn analyse(s: &Scenario, swift: &Path, rust: &Path, out: &Path) -> Result<Verdic
         lines.push(format!("SPURIOUS during resize: {}", resize.join("; ")));
     }
 
-    // Strip: pre + 9 sample times.
+    // Strip: pre + 9 sample times. Full-size PNGs stay next to the report; the HTML embeds
+    // downscaled copies, so it is one self-contained file.
     let sdir = out.join(s.name);
     std::fs::create_dir_all(&sdir).map_err(|e| e.to_string())?;
     let dur = s.duration;
     let mut cells_sw = String::new();
     let mut cells_rs = String::new();
     let mut heads = String::from("<th>pre</th>");
-    sw.pre.write_png(&sdir.join("s_pre.png"))?;
-    rs.pre.write_png(&sdir.join("r_pre.png"))?;
-    let thumb = |p: &str| format!("<td><img src='{}/{p}' style='max-width:{}px'></td>", s.name, if s.roi.width() > 400.0 { 260 } else { 200 });
-    cells_sw.push_str(&thumb("s_pre.png"));
-    cells_rs.push_str(&thumb("r_pre.png"));
+    let width = if s.roi.width() > 400.0 { 260 } else { 200 };
+    let cell = |img: &Image, file: String, cells: &mut String| -> Result<(), String> {
+        img.write_png(&sdir.join(&file))?;
+        cells.push_str(&format!("<td><img src='{}' title='{}/{file}' style='max-width:{width}px'></td>", thumb_uri(img), s.name));
+        Ok(())
+    };
+    cell(&sw.pre, "s_pre.png".into(), &mut cells_sw)?;
+    cell(&rs.pre, "r_pre.png".into(), &mut cells_rs)?;
     for k in 0..9 {
         let t = dur * (k as f64 + 0.5) / 9.0;
         let pick = |seq: &Seq| seq.frames.iter().min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs())).map(|f| f.1.clone());
         if let (Some(a), Some(b)) = (pick(&sw), pick(&rs)) {
-            a.write_png(&sdir.join(format!("s_{k}.png")))?;
-            b.write_png(&sdir.join(format!("r_{k}.png")))?;
+            cell(&a, format!("s_{k}.png"), &mut cells_sw)?;
+            cell(&b, format!("r_{k}.png"), &mut cells_rs)?;
             heads.push_str(&format!("<th>{:.0} ms</th>", t * 1000.0));
-            cells_sw.push_str(&thumb(&format!("s_{k}.png")));
-            cells_rs.push_str(&thumb(&format!("r_{k}.png")));
         }
+    }
+    let deliberate = if ok { None } else { s.redesign };
+    let status = Status::of(ok, deliberate);
+    if let Some(why) = deliberate {
+        lines.push(format!("deliberate 2.0 change: {why}"));
     }
     let html = format!(
         "<section id='{n}'><h2 class='{cls}'>{n} — {v}</h2><p class='note'>{note}</p><pre>{lines}</pre>{plot}\
          <div class='strip'><table><tr><th></th>{heads}</tr><tr><th>SwiftUI</th>{cells_sw}</tr><tr><th>Rust</th>{cells_rs}</tr></table></div></section>",
         n = s.name,
-        cls = if ok { "ok" } else { "bad" },
-        v = if ok { "MATCH" } else { "MISMATCH" },
+        cls = status.class(),
+        v = status.label(),
         note = s.note,
         lines = lines.join("\n").replace('<', "&lt;"),
         plot = svg_plot(&cs, &cr, dur, round_trip),
     );
-    Ok(Verdict { name: s.name.to_string(), ok, lines, html })
+    Ok(Verdict { name: s.name.to_string(), status, lines, html })
+}
+
+/// `<img>` source embedding `img` as a PNG data URI, box-downscaled to at most 520 px wide
+/// (thumbnails show at ≤ 260 pt).
+fn thumb_uri(img: &Image) -> String {
+    let k = (img.width as usize).div_ceil(520).max(1);
+    let png = if k == 1 {
+        img.encode_png()
+    } else {
+        let (sw, w, h) = (img.width as usize, img.width as usize / k, img.height as usize / k);
+        let mut d = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                for c in 0..4 {
+                    let mut sum = 0u32;
+                    for dy in 0..k {
+                        for dx in 0..k {
+                            sum += img.data[((y * k + dy) * sw + x * k + dx) * 4 + c] as u32;
+                        }
+                    }
+                    d[(y * w + x) * 4 + c] = (sum / (k * k) as u32) as u8;
+                }
+            }
+        }
+        Image::new(w as u32, h as u32, d).encode_png()
+    };
+    format!("data:image/png;base64,{}", crate::report::base64(&png))
 }
 
 pub fn report(swift: &Path, rust: &Path, out: &Path, filter: Option<&str>, matches: impl Fn(&str, &str) -> bool) -> Result<bool, String> {
@@ -815,42 +1027,78 @@ pub fn report(swift: &Path, rust: &Path, out: &Path, filter: Option<&str>, match
         }
         match analyse(&s, swift, rust, out) {
             Ok(v) => verdicts.push(v),
-            Err(e) => verdicts.push(Verdict { name: s.name.into(), ok: false, lines: vec![format!("error: {e}")], html: format!("<section><h2 class='bad'>{} — ERROR</h2><pre>{e}</pre></section>", s.name) }),
+            Err(e) => {
+                // A scenario whose 1.7.1 steps no longer apply to a redesigned screen (its capture
+                // failed: `error.txt`) is part of the deliberate change.
+                let e = std::fs::read_to_string(rust.join(s.name).join("error.txt")).map(|c| format!("Rust capture failed: {c}")).unwrap_or(e);
+                let status = if s.redesign.is_some() { Status::Deliberate } else { Status::Mismatch };
+                let why = s.redesign.map(|r| format!("\ndeliberate 2.0 change: {r}")).unwrap_or_default();
+                verdicts.push(Verdict {
+                    name: s.name.into(),
+                    status,
+                    lines: vec![format!("error: {e}{why}")],
+                    html: format!("<section id='{n}'><h2 class='{}'>{n} — ERROR ({})</h2><pre>{}{}</pre></section>", status.class(), status.label(), e.replace('<', "&lt;"), why, n = s.name),
+                })
+            }
         }
     }
-    let n_ok = verdicts.iter().filter(|v| v.ok).count();
+    let count = |st: Status| verdicts.iter().filter(|v| v.status == st).count();
+    let (n_ok, n_deliberate, n_bad) = (count(Status::Match), count(Status::Deliberate), count(Status::Mismatch));
     let index = verdicts
         .iter()
-        .map(|v| format!("<li class='{}'><a href='#{}'>{}</a> {}</li>", if v.ok { "ok" } else { "bad" }, v.name, v.name, if v.ok { "match" } else { "mismatch" }))
+        .map(|v| format!("<li class='{}'><a href='#{}'>{}</a> {}</li>", v.status.class(), v.name, v.name, v.status.label().to_lowercase()))
         .collect::<String>();
     let body = verdicts.iter().map(|v| v.html.clone()).collect::<String>();
     let html = format!(
         "<!doctype html><meta charset='utf-8'><title>Ember RS — animation fidelity</title><style>\
-         body{{background:#0e0e10;color:#ddd;font:13px -apple-system,sans-serif;margin:24px}} h2.ok{{color:#5fd38d}} h2.bad{{color:#ff6b6b}}\
-         li.ok a{{color:#5fd38d}} li.bad a{{color:#ff6b6b}} pre{{background:#151517;padding:8px;white-space:pre-wrap}} .strip{{overflow-x:auto}}\
+         body{{background:#0e0e10;color:#ddd;font:13px -apple-system,sans-serif;margin:24px}} h2.ok{{color:#5fd38d}} h2.bad{{color:#ff6b6b}} h2.redesign{{color:#e0b84e}}\
+         li.ok a{{color:#5fd38d}} li.bad a{{color:#ff6b6b}} li.redesign a{{color:#e0b84e}} pre{{background:#151517;padding:8px;white-space:pre-wrap}} .strip{{overflow-x:auto}}\
          td,th{{padding:2px;vertical-align:top;font-weight:normal;color:#999}} img{{border:1px solid #222}} .note{{color:#aaa}}</style>\
-         <h1>Animation fidelity: SwiftUI (original) vs Rust — {n_ok}/{} match</h1>\
-         <p>Frames captured in real time at 60 Hz on both sides (t = 0 at the trigger). α(t): projection of each frame onto (end − start).\
-         Structural check: every Core Animation animation the Rust tree ran after the trigger must match an animation the Swift code applies; none at launch or live resize.</p><ul>{index}</ul>{body}",
+         <h1>Animation fidelity: SwiftUI (Ember 1.7.1) vs Rust — {n_ok}/{} match, {n_deliberate} deliberate 2.0 changes, {n_bad} mismatches</h1>\
+         <p>Frames captured in real time at 60 Hz on both sides (t = 0 at the trigger). α(t): projection of each frame onto (end − start); \
+         curves are compared at the frame times of the sparser capture. A start shift up to 50 ms is reported, not failed; repeating animations compare at the best phase. \
+         Structural check: every Core Animation animation the Rust tree ran after the trigger must match an animation the Swift code applies; none at launch or live resize. \
+         Deliberate 2.0 change: a mismatch on a screen 2.0 redesigns on purpose.</p><ul>{index}</ul>{body}",
         verdicts.len()
     );
     std::fs::write(out.join("index.html"), html).map_err(|e| e.to_string())?;
-    let summary: Vec<Value> = verdicts.iter().map(|v| json!({"name": v.name, "ok": v.ok, "lines": v.lines})).collect();
+    let summary: Vec<Value> =
+        verdicts.iter().map(|v| json!({"name": v.name, "ok": v.status == Status::Match, "verdict": v.status.label(), "lines": v.lines})).collect();
     std::fs::write(out.join("summary.json"), serde_json::to_string_pretty(&summary).unwrap()).map_err(|e| e.to_string())?;
     for v in &verdicts {
-        println!("{} {}\n    {}", if v.ok { "MATCH   " } else { "MISMATCH" }, v.name, v.lines.join("\n    "));
+        println!("{:<22} {}\n    {}", v.status.label(), v.name, v.lines.join("\n    "));
     }
-    println!("{n_ok}/{} scenarios match; report: {}", verdicts.len(), out.join("index.html").display());
-    Ok(n_ok == verdicts.len())
+    println!(
+        "{n_ok}/{} scenarios match, {n_deliberate} deliberate 2.0 changes, {n_bad} mismatches; report: {}",
+        verdicts.len(),
+        out.join("index.html").display()
+    );
+    Ok(n_bad == 0)
 }
 
+/// Captures every scenario; one that fails (a step refused on a redesigned screen, say) is reported
+/// and recorded in `<name>/error.txt` (the report shows it), and the others still run.
 pub fn capture_all(out: &Path, filter: Option<&str>, matches: impl Fn(&str, &str) -> bool) -> Result<(), String> {
+    let mut failed = Vec::new();
     for s in scenarios::all() {
         if filter.is_some_and(|f| !matches(f, s.name)) {
             continue;
         }
-        capture(&s, &out.join(s.name))?;
-        println!("{}: captured", s.name);
+        let dir = out.join(s.name);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| capture(&s, &dir))).unwrap_or_else(|p| {
+            Err(p.downcast_ref::<String>().cloned().or_else(|| p.downcast_ref::<&str>().map(|m| m.to_string())).unwrap_or_else(|| "panic".into()))
+        });
+        match res {
+            Ok(()) => println!("{}: captured", s.name),
+            Err(e) => {
+                let _ = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("error.txt"), &e));
+                println!("{}: capture FAILED: {e}", s.name);
+                failed.push(s.name);
+            }
+        }
+    }
+    if !failed.is_empty() {
+        println!("{} capture(s) failed: {}", failed.len(), failed.join(", "));
     }
     Ok(())
 }

@@ -1,10 +1,10 @@
-//! Summaries: facts-verified pipeline, DeepSeek client, live-context LLM engine.
+//! Summaries: facts-verified pipeline, cloud client (DeepSeek / GLM), live-context LLM engine.
 //!
 //! Ports `Services/Summary/{SummaryService,SummaryPrompts,DeepSeekClient,LiveLLM}.swift`,
 //! `Core/Summary/LiveContext.swift` and the UI-free part of `App/LiveContextEngine.swift`.
 //! See `API.md` and `PORTING_NOTES.md`.
 
-pub mod deepseek;
+pub mod cloud;
 pub mod live_context;
 pub mod live_engine;
 pub mod live_llm;
@@ -14,7 +14,7 @@ mod prompts_gen;
 pub mod service;
 mod text;
 
-pub use deepseek::{ClientError, DeepSeekClient, StreamEvent};
+pub use cloud::{ClientError, CloudClient, CloudCredential, CloudEndpoints, CloudProvider, CloudRegion, StreamEvent};
 pub use live_context::LiveContext;
 pub use live_engine::{LiveContextEngine, LiveContextEntry, LiveEvent, LiveSettings, Phase, live_log};
 pub use live_llm::LiveLLM;

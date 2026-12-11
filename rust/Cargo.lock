@@ -277,12 +277,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
-name = "crunchy"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
-
-[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -424,7 +418,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ember-app"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "ember-asr",
@@ -447,26 +441,20 @@ dependencies = [
 
 [[package]]
 name = "ember-asr"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "ember-core",
  "ember-platform",
- "half",
  "libc",
  "objc2",
  "objc2-avf-audio",
- "objc2-core-foundation",
- "objc2-core-ml",
- "objc2-core-video",
  "objc2-foundation",
- "rand",
  "regex",
  "serde",
  "serde_json",
  "sha2",
  "sherpa-onnx-sys",
- "tokenizers",
  "unicode-properties",
  "unicode-segmentation",
  "uuid",
@@ -474,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "ember-audio"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -493,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "ember-core"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-platform",
  "icu_normalizer",
@@ -509,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "ember-design"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-core",
  "ember-platform",
@@ -518,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "ember-llm"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-mlx",
  "ember-platform",
@@ -528,21 +516,35 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "tokenizers",
  "unicode-segmentation",
 ]
 
 [[package]]
+name = "ember-mcp"
+version = "2.0.0"
+dependencies = [
+ "ember-core",
+ "ember-platform",
+ "ember-store",
+ "libc",
+ "objc2-foundation",
+ "rusqlite",
+ "serde_json",
+]
+
+[[package]]
 name = "ember-mlx"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "bindgen",
 ]
 
 [[package]]
 name = "ember-platform"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "cc",
@@ -561,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "ember-store"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "aes-gcm",
  "ember-core",
@@ -576,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "ember-summary"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-core",
  "ember-llm",
@@ -592,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ui"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -607,16 +609,18 @@ dependencies = [
  "objc2-quartz-core",
  "objc2-web-kit",
  "png",
+ "rustc-hash",
  "serde_json",
 ]
 
 [[package]]
 name = "ember-updater"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-core",
  "ember-platform",
  "fancy-regex",
+ "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
@@ -629,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "ember-visual-diff"
-version = "1.8.0"
+version = "2.0.0"
 dependencies = [
  "ember-app",
  "ember-core",
@@ -830,17 +834,6 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
-name = "half"
-version = "2.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
-dependencies = [
- "cfg-if",
- "crunchy",
- "zerocopy",
-]
 
 [[package]]
 name = "hashbrown"
@@ -1289,22 +1282,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "objc2-core-ml"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "201b055e6acfa0f9f15568255d3f03ce2b54bc86d1814442dc69138e36813e18"
-dependencies = [
- "bitflags",
- "block2",
- "objc2",
- "objc2-core-graphics",
- "objc2-core-video",
- "objc2-foundation",
- "objc2-image-io",
- "objc2-metal",
-]
-
-[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1325,12 +1302,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
 dependencies = [
  "bitflags",
- "block2",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-io-surface",
- "objc2-metal",
 ]
 
 [[package]]

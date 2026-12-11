@@ -2,7 +2,7 @@
 //! `:555-769`, `generateLoopTask` `:1813-1945` with `TextToolTokenLoopHandler` `:2248-2343`) and
 //! `MLXLLM/LLMModel.swift:21-50` (`prepare`: chunked prefill).
 use crate::kv_cache::{PromptCache, maybe_quantize_kv_cache};
-use crate::model::Qwen3Model;
+use crate::model::LanguageModel;
 use crate::sample::{RepetitionContext, Sampler, processor_from_parameters};
 use crate::text::{NaiveStreamingDetokenizer, StopStringFilter, ToolCallProcessor};
 use crate::tokenizer::EmberTokenizer;
@@ -47,10 +47,12 @@ impl GenerateOutput {
 
 /// `TokenIterator`: pipelined decode (`asyncEval` of step N+1 before reading token N).
 pub struct TokenIterator<'a> {
-    model: &'a Qwen3Model,
+    model: &'a LanguageModel,
     cache: &'a mut PromptCache,
     y: Array,
     processor: Option<RepetitionContext>,
+    /// Additive [vocab] mask (0 / -inf) applied after the processor, before sampling.
+    logit_mask: Option<Array>,
     sampler: Sampler,
     pub token_count: usize,
     pub max_tokens: Option<usize>,
@@ -64,12 +66,14 @@ impl<'a> TokenIterator<'a> {
     /// `TokenIterator(input:model:cache:parameters:)`; `prompt` must be non-empty. Returns
     /// `Ok(None)` when `abort` is set before or between prefill chunks (Ember addition: lets a
     /// pending `LiveLLM` load/prewarm skip a long prefill; the cache is then partially filled
-    /// and must be discarded by the caller).
+    /// and must be discarded by the caller). `logit_mask` (Rust-port addition) is added to
+    /// every step's logits, e.g. the [`crate::script_guard`] CJK ban.
     pub fn new(
-        model: &'a Qwen3Model,
+        model: &'a LanguageModel,
         prompt: &[u32],
         cache: &'a mut PromptCache,
         p: &GenerateParameters,
+        logit_mask: Option<&Array>,
         abort: &AtomicBool,
     ) -> MlxResult<Option<Self>> {
         let processor = processor_from_parameters(p)?;
@@ -80,6 +84,7 @@ impl<'a> TokenIterator<'a> {
             cache,
             y: Array::from_i32(&ids, &[ids.len() as i32]),
             processor,
+            logit_mask: logit_mask.cloned(),
             sampler,
             token_count: 0,
             max_tokens: p.max_tokens,
@@ -130,13 +135,17 @@ impl<'a> TokenIterator<'a> {
         self.convert_to_token(&logits)
     }
 
-    /// `convertToToken(logits:)`: `logits[0..., -1, 0...]` → processor → sampler.
+    /// `convertToToken(logits:)`: `logits[0..., -1, 0...]` → processor → (mask) → sampler.
     fn convert_to_token(&mut self, logits: &Array) -> MlxResult<Array> {
         let s = logits.shape();
         let (b, l, v) = (s[0], s[1], s[2]);
         let last = ops::reshape(&ops::slice(logits, &[0, l - 1, 0], &[b, l, v])?, &[b, v])?;
         let last = match &self.processor {
             Some(p) => p.process(&last)?,
+            None => last,
+        };
+        let last = match &self.logit_mask {
+            Some(m) => ops::add(&last, m)?,
             None => last,
         };
         let y = self.sampler.sample(&last)?;
@@ -185,15 +194,17 @@ pub struct StopTokens {
 
 /// `generate(input:cache:parameters:context:)` consumed like Ember (`for await` over `.chunk`s).
 /// `on_chunk` receives each displayable chunk; `abort` is checked before handling every token
-/// (Swift `Task.isCancelled` after Ember breaks out of the stream).
+/// (Swift `Task.isCancelled` after Ember breaks out of the stream). `logit_mask`: see
+/// [`TokenIterator::new`].
 #[allow(clippy::too_many_arguments)]
 pub fn generate(
-    model: &Qwen3Model,
+    model: &LanguageModel,
     tokenizer: &EmberTokenizer,
     stops: &StopTokens,
     prompt: &[u32],
     cache: &mut PromptCache,
     params: &GenerateParameters,
+    logit_mask: Option<&Array>,
     abort: &AtomicBool,
     on_chunk: &mut dyn FnMut(&str),
 ) -> Result<GenerateOutput, LlmError> {
@@ -203,7 +214,7 @@ pub fn generate(
     if abort.load(Ordering::SeqCst) {
         return Err(LlmError::Cancelled);
     }
-    let Some(mut iterator) = TokenIterator::new(model, prompt, cache, params, abort)? else {
+    let Some(mut iterator) = TokenIterator::new(model, prompt, cache, params, logit_mask, abort)? else {
         return Err(LlmError::Cancelled);
     };
     let mut start = Instant::now();

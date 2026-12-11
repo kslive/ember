@@ -23,18 +23,17 @@ use crate::audio_file::load_samples_16k;
 use crate::cancel::Cancel;
 use crate::giga::{GigaBox, transcribe_giga};
 use crate::native_work::{self, NativeWork};
-use crate::segment::{new_segment, uuid_string};
+use crate::segment::uuid_string;
 use crate::tinyasr::{self, TinyASRError};
 use crate::tinyasr_live::TinyASRLiveStream;
-use crate::whisper::{ChunkingStrategy, DecodingOptions, WhisperKit};
 
-/// `TranscriptionStatus`.
+/// `TranscriptionStatus`. Swift's `.transcribing` was only set by the Whisper file pass and is gone
+/// with Whisper (Ember 2.0).
 #[derive(Clone, Debug, PartialEq)]
 pub enum TranscriptionStatus {
     Idle,
     Loading,
     Ready,
-    Transcribing,
     Error(String),
 }
 
@@ -61,34 +60,32 @@ impl ModelLocations {
         Self { root: None }
     }
 
-    /// `<root>/models/{gigaam,tinyasr,argmaxinc/whisperkit-coreml}/<id>`; Whisper download base = `root`.
+    /// `<root>/models/{gigaam,tinyasr}/<id>` (same layout as the standard Application Support root).
     pub fn rooted(root: impl Into<PathBuf>) -> Self {
         Self { root: Some(root.into()) }
     }
 
-    /// WhisperKit `downloadBase`.
-    pub fn whisper_download_base(&self) -> PathBuf {
-        self.root.clone().unwrap_or_else(paths::whisper_download_base)
+    /// Application Support root (`<root>` or `paths::app_support()`).
+    pub fn app_support(&self) -> PathBuf {
+        self.root.clone().unwrap_or_else(paths::app_support)
     }
 
-    /// Engine-aware on-disk location of a catalog model (`modelDir(_:)`).
-    pub fn model_dir(&self, variant: &str) -> PathBuf {
-        let engine = TranscriptionCatalog::engine(variant);
-        match &self.root {
+    /// Engine-aware on-disk location of a catalog model (`modelDir(_:)`); `None` outside the catalog.
+    pub fn model_dir(&self, variant: &str) -> Option<PathBuf> {
+        let engine = TranscriptionCatalog::engine(variant)?;
+        Some(match &self.root {
             None => match engine {
                 TranscriptionEngine::GigaAM => paths::gigaam_dir(variant),
                 TranscriptionEngine::TinyASR => paths::tinyasr_dir(variant),
-                TranscriptionEngine::WhisperKit => paths::whisper_variant_dir(variant),
             },
             Some(root) => {
                 let models = root.join("models");
                 match engine {
                     TranscriptionEngine::GigaAM => models.join("gigaam").join(variant),
                     TranscriptionEngine::TinyASR => models.join("tinyasr").join(variant),
-                    TranscriptionEngine::WhisperKit => models.join("argmaxinc/whisperkit-coreml").join(variant),
                 }
             }
-        }
+        })
     }
 }
 
@@ -112,7 +109,6 @@ impl Done {
 
 enum Engine {
     None,
-    Whisper(Arc<WhisperKit>),
     Giga(Arc<GigaBox>),
     Tiny(PathBuf),
 }
@@ -134,16 +130,11 @@ struct TransferProgress {
     completed: AtomicU64,
     /// Bytes written so far for the file in flight.
     in_flight: AtomicU64,
-    /// `Progress.fractionCompleted` of the Whisper hub snapshot, as `f64` bits.
-    fraction_bits: AtomicU64,
 }
 
 impl TransferProgress {
     fn set_in_flight(&self, bytes: u64) {
         self.in_flight.store(bytes, Ordering::Relaxed);
-    }
-    fn fraction(&self) -> f64 {
-        f64::from_bits(self.fraction_bits.load(Ordering::Relaxed))
     }
 }
 
@@ -182,10 +173,6 @@ struct Inner {
     state: Mutex<State>,
     listener: RwLock<Option<Listener>>,
     abort_requested: AtomicBool,
-    /// Per-variant Whisper download serialization: a model-card download and a load of the same
-    /// variant never write the same Hub files concurrently (Swift's Downloader tolerated it by
-    /// writing at explicit offsets; the Rust resume logic appends).
-    whisper_downloads: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// Guard that publishes `status` / `states` changes when a mutation ends (still under the lock, so
@@ -258,9 +245,20 @@ pub struct TranscriptionService {
 }
 
 impl TranscriptionService {
-    /// `init()` with the standard model locations.
+    /// `init()` with the standard model locations; runs the one-time 2.0 Whisper cleanup first
+    /// ([`crate::migration::drop_whisper`]).
     pub fn new() -> Self {
-        Self::with_locations(ModelLocations::standard())
+        let locations = ModelLocations::standard();
+        let migration = crate::migration::drop_whisper(&locations);
+        let service = Self::with_locations(locations);
+        // A pre-2.0 Whisper user now on TinyASR: fetch it right away (37 MB) instead of at the
+        // next recording. Failures surface as `states[tinyasr] = failed(…)`; a later
+        // `ensure_loaded` retries and reports `status = .error`.
+        let tiny = TranscriptionCatalog::TINY_ASR_ID;
+        if migration.is_some_and(|m| m.reselected) && !service.is_downloaded(tiny) {
+            service.start_download(tiny);
+        }
+        service
     }
 
     /// `init()`: scans disk; when TinyASR is selected and its weights are cached, starts the
@@ -280,13 +278,12 @@ impl TranscriptionService {
                 }),
                 listener: RwLock::new(None),
                 abort_requested: AtomicBool::new(false),
-                whisper_downloads: Mutex::new(HashMap::new()),
             }),
         };
         service.refresh_states();
         let tiny_id = TranscriptionCatalog::TINY_ASR_ID;
         if SettingsStore::current_whisper_model_id() == tiny_id
-            && tinyasr::has_cached_weights(&service.model_dir(tiny_id))
+            && service.model_dir(tiny_id).is_some_and(|d| tinyasr::has_cached_weights(&d))
         {
             service.start_download(tiny_id);
         }
@@ -306,12 +303,7 @@ impl TranscriptionService {
         Mutation { inner: &self.inner, guard, before_status: status, before_states: states }
     }
 
-    fn whisper_download_lock(&self, variant: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.inner.whisper_downloads.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(variant.to_string()).or_default().clone()
-    }
-
-    fn model_dir(&self, variant: &str) -> PathBuf {
+    fn model_dir(&self, variant: &str) -> Option<PathBuf> {
         self.inner.locations.model_dir(variant)
     }
 
@@ -351,20 +343,12 @@ impl TranscriptionService {
 
     /// Presence check per engine (`isDownloaded(_:)`, `:85-100`).
     pub fn is_downloaded(&self, variant: &str) -> bool {
-        match TranscriptionCatalog::engine(variant) {
-            TranscriptionEngine::TinyASR => tinyasr::installed(&self.model_dir(variant)),
-            TranscriptionEngine::GigaAM => {
-                let dir = self.model_dir(variant);
-                GigaAMFiles::NAMES.iter().all(|n| dir.join(n).exists())
-            }
-            TranscriptionEngine::WhisperKit => {
-                let Ok(rd) = fs::read_dir(self.model_dir(variant)) else { return false };
-                let items: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-                let has = |prefix: &str| {
-                    items.iter().any(|i| i.starts_with(prefix) && (i.ends_with(".mlmodelc") || i.ends_with(".mlpackage")))
-                };
-                has("MelSpectrogram") && has("AudioEncoder") && has("TextDecoder")
-            }
+        let (Some(engine), Some(dir)) = (TranscriptionCatalog::engine(variant), self.model_dir(variant)) else {
+            return false;
+        };
+        match engine {
+            TranscriptionEngine::TinyASR => tinyasr::installed(&dir),
+            TranscriptionEngine::GigaAM => GigaAMFiles::NAMES.iter().all(|n| dir.join(n).exists()),
         }
     }
 
@@ -377,6 +361,10 @@ impl TranscriptionService {
     pub fn start_download(&self, variant: &str) {
         let mut s = self.lock();
         if s.tasks.contains_key(variant) {
+            return;
+        }
+        if TranscriptionCatalog::spec(variant).is_none() {
+            crate::diag::log().error(&format!("start_download: {variant} is not a catalog model"));
             return;
         }
         if self.is_downloaded(variant) {
@@ -412,8 +400,10 @@ impl TranscriptionService {
         if let Some(t) = s.tasks.remove(variant) {
             t.cancel.cancel();
         }
-        if TranscriptionCatalog::engine(variant) != TranscriptionEngine::TinyASR {
-            let _ = fs::remove_dir_all(self.model_dir(variant));
+        if TranscriptionCatalog::engine(variant) == Some(TranscriptionEngine::GigaAM)
+            && let Some(dir) = self.model_dir(variant)
+        {
+            let _ = fs::remove_dir_all(dir);
         }
         let state = if self.is_downloaded(variant) { ModelDownloadState::Ready } else { ModelDownloadState::Absent };
         s.states.insert(variant.to_string(), state);
@@ -424,8 +414,10 @@ impl TranscriptionService {
         let tasks: Vec<(String, DownloadTask)> = s.tasks.drain().collect();
         for (id, t) in tasks {
             t.cancel.cancel();
-            if TranscriptionCatalog::engine(&id) != TranscriptionEngine::TinyASR {
-                let _ = fs::remove_dir_all(self.model_dir(&id));
+            if TranscriptionCatalog::engine(&id) == Some(TranscriptionEngine::GigaAM)
+                && let Some(dir) = self.model_dir(&id)
+            {
+                let _ = fs::remove_dir_all(dir);
             }
             let state = if self.is_downloaded(&id) { ModelDownloadState::Ready } else { ModelDownloadState::Absent };
             s.states.insert(id, state);
@@ -435,8 +427,9 @@ impl TranscriptionService {
     /// `runDownload(_:)` (`:139-170`), with byte-accurate progress during each transfer.
     fn run_download(&self, variant: &str, cancel: &CancelToken) {
         let expected = TranscriptionCatalog::spec(variant).map_or(1, |s| s.size_mb) * 1_000_000;
-        let dir = self.model_dir(variant);
-        let engine = TranscriptionCatalog::engine(variant);
+        let (Some(engine), Some(dir)) = (TranscriptionCatalog::engine(variant), self.model_dir(variant)) else {
+            return;
+        };
         let progress = Arc::new(TransferProgress::default());
         let poll = Cancel::new();
         {
@@ -452,7 +445,7 @@ impl TranscriptionService {
                     let bytes = on_disk + progress.in_flight.load(Ordering::Relaxed);
                     let by_bytes = if expected > 0 { bytes as f64 / expected as f64 } else { 0.0 };
                     // Never step back: a finished file leaves `in_flight` a moment before it lands.
-                    shown = shown.max(by_bytes.max(progress.fraction()).min(0.99));
+                    shown = shown.max(by_bytes.min(0.99));
                     let mut s = service.lock();
                     if matches!(s.states.get(&variant), Some(ModelDownloadState::Downloading(_))) {
                         s.states.insert(variant.clone(), ModelDownloadState::Downloading(shown));
@@ -463,18 +456,6 @@ impl TranscriptionService {
         let result = match engine {
             TranscriptionEngine::GigaAM => download_giga_files(&dir, cancel, &progress),
             TranscriptionEngine::TinyASR => self.download_tiny_files(&dir, cancel, &progress),
-            TranscriptionEngine::WhisperKit => {
-                let lock = self.whisper_download_lock(variant);
-                let _serial = lock.lock().unwrap_or_else(|e| e.into_inner());
-                if cancel.is_cancelled() {
-                    Err("cancelled".into())
-                } else {
-                    let on_fraction = |f: f64| progress.fraction_bits.store(f.to_bits(), Ordering::Relaxed);
-                    crate::whisper::download(variant, &self.inner.locations.whisper_download_base(), &on_fraction, Some(cancel))
-                        .map(|_| ())
-                        .map_err(|e| e.to_string())
-                }
-            }
         };
         poll.cancel();
         if cancel.is_cancelled() {
@@ -551,7 +532,9 @@ impl TranscriptionService {
     /// Cancels a download, removes the model folder and unloads it if loaded (`:222-238`).
     pub fn delete(&self, variant: &str) {
         self.cancel_download(variant);
-        let _ = fs::remove_dir_all(self.model_dir(variant));
+        if let Some(dir) = self.model_dir(variant) {
+            let _ = fs::remove_dir_all(dir);
+        }
         let mut s = self.lock();
         s.states.insert(variant.to_string(), ModelDownloadState::Absent);
         if s.loading.as_ref().is_some_and(|l| l.model == variant) {
@@ -582,9 +565,7 @@ impl TranscriptionService {
             l.cancel.cancel();
         }
         if s.loaded_model.as_deref() == Some(model) && s.is_ready() {
-            if s.status != TranscriptionStatus::Transcribing {
-                s.status = TranscriptionStatus::Ready;
-            }
+            s.status = TranscriptionStatus::Ready;
             return;
         }
         s.status = TranscriptionStatus::Loading;
@@ -605,44 +586,22 @@ impl TranscriptionService {
     }
 
     fn load_model(&self, model: &str, cancel: &Cancel) {
-        match TranscriptionCatalog::engine(model) {
-            TranscriptionEngine::GigaAM => self.ensure_giga_loaded(model, cancel),
-            TranscriptionEngine::TinyASR => self.ensure_tiny_loaded(model, cancel),
-            TranscriptionEngine::WhisperKit => {
-                let http_cancel = CancelToken::new();
-                let _handler = {
-                    let c = http_cancel.clone();
-                    cancel.on_cancel(move || c.cancel())
-                };
-                let result = {
-                    let lock = self.whisper_download_lock(model);
-                    let _serial = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if cancel.is_cancelled() {
-                        return;
-                    }
-                    WhisperKit::new_cancellable(model, &self.inner.locations.whisper_download_base(), &http_cancel)
-                };
-                let mut s = self.lock();
-                if cancel.is_cancelled() {
-                    return;
-                }
-                match result {
-                    Ok(kit) => {
-                        s.engine = Engine::Whisper(Arc::new(kit));
-                        s.loaded_model = Some(model.to_string());
-                        s.states.insert(model.to_string(), ModelDownloadState::Ready);
-                        s.status = TranscriptionStatus::Ready;
-                    }
-                    Err(e) => {
-                        s.drop_engines();
-                        s.status = TranscriptionStatus::Error(e.to_string());
-                    }
-                }
+        let (Some(engine), Some(dir)) = (TranscriptionCatalog::engine(model), self.model_dir(model)) else {
+            // Unreachable from the app (`currentWhisperModelId()` only yields catalog ids).
+            let mut s = self.lock();
+            if !cancel.is_cancelled() {
+                s.drop_engines();
+                s.status = TranscriptionStatus::Error(format!("unknown speech model {model}"));
             }
+            return;
+        };
+        match engine {
+            TranscriptionEngine::GigaAM => self.ensure_giga_loaded(model, &dir, cancel),
+            TranscriptionEngine::TinyASR => self.ensure_tiny_loaded(model, &dir, cancel),
         }
     }
 
-    fn ensure_tiny_loaded(&self, model: &str, cancel: &Cancel) {
+    fn ensure_tiny_loaded(&self, model: &str, dir: &Path, cancel: &Cancel) {
         if !self.is_downloaded(model) {
             self.start_download(model);
             let task = self.lock().tasks.get(model).cloned();
@@ -665,22 +624,21 @@ impl TranscriptionService {
             };
             return;
         }
-        s.engine = Engine::Tiny(self.model_dir(model));
+        s.engine = Engine::Tiny(dir.to_path_buf());
         s.loaded_model = Some(model.to_string());
         s.states.insert(model.to_string(), ModelDownloadState::Ready);
         s.status = TranscriptionStatus::Ready;
     }
 
     /// Builds the sherpa-onnx recognizer (downloads the files first when missing, `:322-371`).
-    fn ensure_giga_loaded(&self, model: &str, cancel: &Cancel) {
-        let dir = self.model_dir(model);
+    fn ensure_giga_loaded(&self, model: &str, dir: &Path, cancel: &Cancel) {
         if !self.is_downloaded(model) {
             let http_cancel = CancelToken::new();
             let _handler = {
                 let c = http_cancel.clone();
                 cancel.on_cancel(move || c.cancel())
             };
-            if let Err(message) = download_giga_files(&dir, &http_cancel, &TransferProgress::default()) {
+            if let Err(message) = download_giga_files(dir, &http_cancel, &TransferProgress::default()) {
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -696,7 +654,7 @@ impl TranscriptionService {
         if cancel.is_cancelled() {
             return;
         }
-        let gbox = GigaBox::load(&dir);
+        let gbox = GigaBox::load(dir);
         if cancel.is_cancelled() {
             return;
         }
@@ -719,8 +677,7 @@ impl TranscriptionService {
     }
 
     /// Deferred-processing interrupt: INTERRUPTIBLE passes (the final re-pass) stop mid-flight —
-    /// Whisper via its per-window callback, GigaAM between chunks, TinyASR by terminating the
-    /// helper. Live calls never honor it. Cleared explicitly at job start.
+    /// GigaAM between chunks, TinyASR by terminating the helper. Live calls never honor it. Cleared explicitly at job start.
     pub fn abort_requested(&self) -> bool {
         self.inner.abort_requested.load(Ordering::SeqCst)
     }
@@ -738,12 +695,9 @@ impl TranscriptionService {
         native_work::has_in_flight_work()
     }
 
-    /// Frees the loaded model; no-op while `.transcribing` (`:418-427`).
+    /// Frees the loaded model (`:418-427`).
     pub fn unload(&self) {
         let mut s = self.lock();
-        if s.status == TranscriptionStatus::Transcribing {
-            return;
-        }
         if let Some(l) = s.loading.take() {
             l.cancel.cancel();
         }
@@ -754,7 +708,6 @@ impl TranscriptionService {
     fn engine_snapshot(&self) -> Engine {
         match &self.lock().engine {
             Engine::None => Engine::None,
-            Engine::Whisper(k) => Engine::Whisper(k.clone()),
             Engine::Giga(g) => Engine::Giga(g.clone()),
             Engine::Tiny(d) => Engine::Tiny(d.clone()),
         }
@@ -765,15 +718,10 @@ impl TranscriptionService {
     }
 
     /// Transcribes 16 kHz mono samples; does not change `status` (`transcribeSamples`, `:435-473`).
-    /// `language` is the Whisper language (TinyASR reads its own setting, GigaAM is Russian-only).
-    pub fn transcribe_samples(
-        &self,
-        samples: &[f32],
-        meeting_id: &str,
-        language: Option<&str>,
-        strict: bool,
-        interruptible: bool,
-    ) -> Vec<TranscriptSegment> {
+    /// TinyASR reads its language from `ember.tinyASRLanguage`; GigaAM is Russian-only. Interruptible
+    /// (final) passes use TinyASR beam 4 and honor [`request_abort`](Self::request_abort); live
+    /// passes use beam 1.
+    pub fn transcribe_samples(&self, samples: &[f32], meeting_id: &str, interruptible: bool) -> Vec<TranscriptSegment> {
         if samples.is_empty() {
             return Vec::new();
         }
@@ -783,21 +731,10 @@ impl TranscriptionService {
         }
         match engine {
             Engine::Tiny(dir) => {
-                let beam = if interruptible || strict { 4 } else { 1 };
+                let beam = if interruptible { 4 } else { 1 };
                 self.transcribe_tiny(samples, meeting_id, &dir, beam, interruptible)
             }
             Engine::Giga(gbox) => transcribe_giga(&gbox, samples, meeting_id, &self.abort_check(interruptible)),
-            Engine::Whisper(kit) => {
-                let _work = NativeWork::begin();
-                let should_abort = self.abort_check(interruptible);
-                let stop = |_: &crate::whisper::TranscriptionProgress| if should_abort() { Some(false) } else { None };
-                let callback: crate::whisper::TranscriptionCallback<'_> =
-                    if interruptible { Some(&stop) } else { None };
-                match kit.transcribe_audio_array(samples, &Self::decode_options(language, strict), callback) {
-                    Ok(results) => Self::collapse_repeats(whisper_segments(&results, meeting_id)),
-                    Err(_) => Vec::new(),
-                }
-            }
             Engine::None => Vec::new(),
         }
     }
@@ -847,25 +784,8 @@ impl TranscriptionService {
         }
     }
 
-    /// WhisperKit `DecodingOptions` (`:508-520`): defaults + `skipSpecialTokens`; `strict` adds the
-    /// no-speech / log-prob / compression thresholds, VAD chunking and 2 fallbacks.
-    pub fn decode_options(language: Option<&str>, strict: bool) -> DecodingOptions {
-        let mut o = DecodingOptions { skip_special_tokens: true, ..DecodingOptions::default() };
-        if strict {
-            o.no_speech_threshold = Some(0.6);
-            o.log_prob_threshold = Some(-1.0);
-            o.compression_ratio_threshold = Some(2.4);
-            o.chunking_strategy = Some(ChunkingStrategy::Vad);
-            o.temperature_fallback_count = 2;
-        }
-        if let Some(language) = language {
-            o.language = Some(language.to_string());
-        }
-        o
-    }
-
     /// Transcribes an audio file (mixed-file fallback, `:723-758`).
-    pub fn transcribe_url(&self, url: &Path, meeting_id: &str, language: Option<&str>, strict: bool) -> Vec<TranscriptSegment> {
+    pub fn transcribe_url(&self, url: &Path, meeting_id: &str) -> Vec<TranscriptSegment> {
         match self.engine_snapshot() {
             Engine::Tiny(dir) => {
                 let samples = load_samples_16k(url);
@@ -880,21 +800,6 @@ impl TranscriptionService {
                 let samples = load_samples_16k(url);
                 transcribe_giga(&gbox, &samples, meeting_id, &|| false)
             }
-            Engine::Whisper(kit) => {
-                let _work = NativeWork::begin();
-                self.lock().status = TranscriptionStatus::Transcribing;
-                match kit.transcribe_audio_path(url, &Self::decode_options(language, strict), None) {
-                    Ok(results) => {
-                        let segments = whisper_segments(&results, meeting_id);
-                        self.lock().status = TranscriptionStatus::Ready;
-                        Self::collapse_repeats(segments)
-                    }
-                    Err(e) => {
-                        self.lock().status = TranscriptionStatus::Error(e.to_string());
-                        Vec::new()
-                    }
-                }
-            }
             Engine::None => Vec::new(),
         }
     }
@@ -904,21 +809,6 @@ impl Default for TranscriptionService {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// `results.flatMap(\.segments)` → cleanText → drop `!hasSpeech || isHallucination`.
-fn whisper_segments(results: &[crate::whisper::TranscriptionResult], meeting_id: &str) -> Vec<TranscriptSegment> {
-    results
-        .iter()
-        .flat_map(|r| r.segments.iter())
-        .filter_map(|s| {
-            let text = TranscriptionService::clean_text(&s.text);
-            if !TranscriptionService::has_speech(&text) || TranscriptionService::is_hallucination(&text) {
-                return None;
-            }
-            Some(new_segment(meeting_id, &text, s.start as f64, s.end as f64))
-        })
-        .collect()
 }
 
 /// Plain sequential HuggingFace downloads of the GigaAM files; present files are skipped
@@ -947,39 +837,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decode_options_strict_sets_thresholds() {
-        let options = TranscriptionService::decode_options(Some("ru"), true);
-        assert!(options.skip_special_tokens);
-        assert_eq!(options.language.as_deref(), Some("ru"));
-        assert!((options.no_speech_threshold.unwrap_or(0.0) - 0.6).abs() < 0.0001);
-        assert!((options.compression_ratio_threshold.unwrap_or(0.0) - 2.4).abs() < 0.0001);
-    }
-
-    #[test]
-    fn decode_options_lenient_keeps_basics() {
-        let options = TranscriptionService::decode_options(None, false);
-        assert!(options.skip_special_tokens);
-        assert!(options.language.is_none());
-    }
-
-    #[test]
     fn catalog_engine_mapping() {
-        assert_eq!(TranscriptionCatalog::engine("gigaam-v3-rnnt"), TranscriptionEngine::GigaAM);
-        assert_eq!(TranscriptionCatalog::engine("openai_whisper-large-v3_turbo"), TranscriptionEngine::WhisperKit);
-        assert_eq!(TranscriptionCatalog::engine("unknown-id"), TranscriptionEngine::WhisperKit);
-        assert_eq!(TranscriptionCatalog::engine(TranscriptionCatalog::TINY_ASR_ID), TranscriptionEngine::TinyASR);
+        assert_eq!(TranscriptionCatalog::engine("gigaam-v3-rnnt"), Some(TranscriptionEngine::GigaAM));
+        assert_eq!(TranscriptionCatalog::engine(TranscriptionCatalog::TINY_ASR_ID), Some(TranscriptionEngine::TinyASR));
+        assert_eq!(TranscriptionCatalog::engine("openai_whisper-large-v3_turbo"), None);
+        assert_eq!(TranscriptionCatalog::engine("unknown-id"), None);
         assert_eq!(GigaAMFiles::NAMES.len(), 4);
     }
 
     #[test]
     fn rooted_locations_mirror_model_paths_layout() {
         let l = ModelLocations::rooted("/r");
-        assert_eq!(l.model_dir("gigaam-v3-rnnt"), Path::new("/r/models/gigaam/gigaam-v3-rnnt"));
-        assert_eq!(l.model_dir("tinyasr-en-ru-uk"), Path::new("/r/models/tinyasr/tinyasr-en-ru-uk"));
-        assert_eq!(
-            l.model_dir("openai_whisper-small"),
-            Path::new("/r/models/argmaxinc/whisperkit-coreml/openai_whisper-small")
-        );
-        assert_eq!(l.whisper_download_base(), Path::new("/r"));
+        assert_eq!(l.model_dir("gigaam-v3-rnnt").as_deref(), Some(Path::new("/r/models/gigaam/gigaam-v3-rnnt")));
+        assert_eq!(l.model_dir("tinyasr-en-ru-uk").as_deref(), Some(Path::new("/r/models/tinyasr/tinyasr-en-ru-uk")));
+        assert_eq!(l.model_dir("openai_whisper-small"), None);
+        assert_eq!(l.app_support(), Path::new("/r"));
+    }
+
+    #[test]
+    fn non_catalog_ids_are_inert() {
+        let root = std::env::temp_dir().join(format!("ember-asr-svc-{}", uuid_string()));
+        let service = TranscriptionService::with_locations(ModelLocations::rooted(&root));
+        assert!(!service.is_downloaded("openai_whisper-small"));
+        service.start_download("openai_whisper-small");
+        assert!(!service.is_downloading());
+        service.cancel_download("openai_whisper-small");
+        service.ensure_loaded("openai_whisper-small");
+        assert!(matches!(service.status(), TranscriptionStatus::Error(_)));
+        assert!(!service.is_ready());
+        assert!(!root.exists());
     }
 }

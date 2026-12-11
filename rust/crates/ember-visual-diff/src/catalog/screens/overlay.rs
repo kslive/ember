@@ -1,5 +1,8 @@
 //! LIVE overlay states (owner: App). Pairs with swiftui-ref `Sources/Screens/CasesOverlay.swift`,
-//! which renders the ORIGINAL `LiveContextOverlayView` with the same fixture feed.
+//! which renders the ORIGINAL `LiveContextOverlayView` with the same fixture feed. Deliberate 2.0
+//! copy change: `overlay_degraded_*` shows the provider-neutral `overlay2.unavailable`; the SwiftUI
+//! reference tool (`tools/swiftui-ref-overlay/build.sh` + `Sources/Ember2Copy.swift`) renders the
+//! same text, so these cases stay pixel-compared.
 
 use std::sync::Arc;
 

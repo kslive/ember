@@ -14,11 +14,13 @@ Prompt texts: `gen/gen_prompts.py` → `src/prompts_gen.rs` (re-run after any Sw
 - Live: cloud never retried within a content pass; background 1-token probe every 30 s (8 s request timeout raced against 10 s).
 - `live_sampling` keys on `repoId.contains("1.7B")`; prefix cache uses NO kv quantization.
 - Non-2xx stream body: lines concatenated without separators until > 300 chars (as Swift).
-- Non-ru/zh languages get English user-prompt headings.
+- Non-ru languages get English user-prompt headings. 1.7.1's zh prompts (summary, facts/chunk, live
+  overlay) are not generated since 2.0 (`gen/gen_prompts.py` skips them); live `reject_foreign_script`
+  strips CJK leaks for every UI language.
 
 ## Deviations (unavoidable / structural)
 - Swift `async` + MainActor → blocking methods on worker threads + event callbacks (ARCHITECTURE §4.1).
-- `DeepSeekClient` is a value with a base URL (Swift: static enum) — only so tests can hit a local mock server. `Default` == production.
+- `DeepSeekClient` → `CloudClient` (2.0): a value with per-provider base URLs (Swift: static enum on DeepSeek); the credential (provider, key, region) is passed per call. `Default` == production; DeepSeek requests are byte-identical to 1.7.1 except the error `Display` text (provider-neutral, shows `error.message`).
 - `LiveContextEngine` settings readers are injectable (`LiveSettings`); `Default` reads SettingsStore + SecretStore exactly like Swift.
 - Swift task cancellation of the cloud stream → `CancelToken` cancelled by the watchdog.
 - `LiveContextEntry.id` is a u64 counter instead of a UUID (identity only).
@@ -40,4 +42,4 @@ Prompt texts: `gen/gen_prompts.py` → `src/prompts_gen.rs` (re-run after any Sw
 ## Tests ported
 DeepSeekClientTests (decode/retry/stream/pickModel; SecretStore round-trip + keychain migration belong to ember-store),
 LiveContextTests (all 22), SummaryLogicTests splitChunks/budget/RAM parts, plus pipeline tests with a fake generator
-and DeepSeek mock-server tests (`tests/deepseek_mock.rs`).
+and cloud mock-server tests for DeepSeek + GLM (`tests/cloud_mock.rs`, `tests/live_engine_mock.rs`).

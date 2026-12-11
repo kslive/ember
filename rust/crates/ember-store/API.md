@@ -32,13 +32,13 @@ pub const meeting_store::MIGRATIONS: &[(&str, &[&str])]; // v1…v5 DDL (GRDB te
 
 ## secret_store (`Core/Settings/SecretStore.swift`) — thread-safe
 ```rust
-pub const DEEPSEEK_ACCOUNT: &str = "deepseek-api-key";
 pub fn get(account: &str) -> Option<String>;          // cache → decrypt file → one keychain migration per process
 pub fn set(value: &str, account: &str) -> bool;
 pub fn delete(account: &str) -> bool;
-pub fn deepseek_key() -> Option<String>;              // "" → None (SettingsStore.deepseekKey)
-pub fn set_deepseek_key(key: &str) -> bool;
-pub fn delete_deepseek_key();                         // + removes ember.deepseekModel
+// Cloud API keys (account = ember_core::CloudProvider::account(): "deepseek-api-key" (1.x) / "glm-api-key")
+pub fn cloud_key(p: CloudProvider) -> Option<String>;    // "" → None (SettingsStore.deepseekKey)
+pub fn set_cloud_key(p: CloudProvider, key: &str) -> bool;
+pub fn delete_cloud_key(p: CloudProvider);             // + removes the model key (and ember.glmRegion for GLM)
 pub fn shared() -> &'static SecretStore;              // flavor salt/service, <app support>/Secrets, prefs::standard()
 // building blocks
 pub fn derive_key(platform_uuid: &str, salt: &str) -> [u8; 32];

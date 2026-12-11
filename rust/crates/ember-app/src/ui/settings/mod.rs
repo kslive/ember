@@ -1,15 +1,19 @@
-//! `SettingsView` (native/Modules/Features/Settings/Sources/SettingsView.swift) — all five tabs,
-//! the sliding tab/segment highlight (matched geometry) and the model-delete confirm dialog.
+//! Settings (Ember 2.0 redesign of 1.7.1 `SettingsView.swift`): six tabs, the sliding tab/segment
+//! highlight (matched geometry) and the model-delete confirm dialog.
 //!
 //! Every side effect goes through [`SettingsBackend`]: the app uses [`SettingsDeps::from_ctx`]
 //! (AppModel / UpdaterModel / TemplateStore / platform), the visual-diff catalog feeds fixtures.
 
 mod backend;
+mod cloud;
 mod components;
 mod general;
-mod models;
+mod integrations;
+pub mod mcp;
 pub mod preview;
 mod recording;
+mod speech;
+mod summary;
 mod updates;
 
 use std::collections::HashMap;
@@ -19,15 +23,17 @@ use std::rc::Rc;
 use ember_core::models::ModelDownloadState;
 use ember_core::summary_templates::SummaryTemplate;
 use ember_core::toast::ToastTone;
-use ember_core::{LocaleManager, SettingsStore, ThemeManager};
+use ember_core::{CloudProvider, CloudRegion, LocaleManager, SettingsStore, ThemeManager};
 use ember_design::prelude::*;
 use ember_ui::prelude::*;
 
 pub use backend::AppBackend;
 pub use ember_platform::calendar::Access as CalendarAccess;
+pub use cloud::{CloudKeyError, CloudPreview};
 pub use ember_updater::{UpdateRelease, UpdaterPhase};
 
 use components::Ctx;
+pub(crate) use components::{speech_group_key, speech_model_desc, summary_groups, summary_model_desc};
 
 /// One selectable audio device (`AudioDeviceInfo` uid + name).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +41,9 @@ pub struct DeviceOption {
     pub uid: String,
     pub name: String,
 }
+
+/// `check_cloud_key` completion: the working region + that key's model list.
+pub type KeyCheckDone = Box<dyn FnOnce(Result<(CloudRegion, Vec<String>), CloudKeyError>)>;
 
 /// Everything Settings and Onboarding read or do outside their own `@State`.
 pub trait SettingsBackend {
@@ -68,16 +77,31 @@ pub trait SettingsBackend {
     // AudioDevicesModel
     fn audio_inputs(&self) -> Vec<DeviceOption>;
     fn audio_outputs(&self) -> Vec<DeviceOption>;
-    // SettingsStore secrets + DeepSeekClient
-    /// Cached `SettingsStore.deepseekKey() != nil` view of the key: never blocks the main thread
-    /// (the first read returns `None` until the background load lands, then invalidates).
-    fn deepseek_key(&self) -> Option<String>;
+    // SecretStore cloud keys + CloudClient (DeepSeek / GLM)
+    /// Cached "`provider` has a key" view: never blocks the main thread (the first read
+    /// returns `None` until the background load lands, then invalidates).
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String>;
     /// Fresh read of the key off the main thread; `done` runs on the main thread.
-    fn load_deepseek_key(&self, done: Box<dyn FnOnce(Option<String>)>);
-    fn set_deepseek_key(&self, key: &str);
-    fn delete_deepseek_key(&self);
-    /// `DeepSeekClient.listModels(key:)`; `done` runs on the main thread.
-    fn list_deepseek_models(&self, key: String, done: Box<dyn FnOnce(Result<Vec<String>, ()>)>);
+    fn load_cloud_key(&self, provider: CloudProvider, done: Box<dyn FnOnce(Option<String>)>);
+    fn set_cloud_key(&self, provider: CloudProvider, key: &str);
+    /// Deletes the key (and the provider's stored model / region).
+    fn delete_cloud_key(&self, provider: CloudProvider);
+    /// "Verify & save": `CloudClient::validate_key` (GLM also tries the China region);
+    /// `done(region, models)` runs on the main thread.
+    fn check_cloud_key(
+        &self,
+        provider: CloudProvider,
+        key: String,
+        done: KeyCheckDone,
+    );
+    /// `CloudClient::list_models` for a stored key; `done` runs on the main thread.
+    fn list_cloud_models(
+        &self,
+        provider: CloudProvider,
+        key: String,
+        region: CloudRegion,
+        done: Box<dyn FnOnce(Result<Vec<String>, CloudKeyError>)>,
+    );
     // LaunchAtLogin (SMAppService status = XPC: always off the main thread)
     /// `(LaunchAtLogin.isEnabled, LaunchAtLogin.needsApproval)`; `done` runs on the main thread.
     fn load_launch_at_login(&self, done: Box<dyn FnOnce(bool, bool)>);
@@ -96,6 +120,12 @@ pub trait SettingsBackend {
     /// `Application Support/Ember` (holds `ember.sqlite`).
     fn data_path(&self) -> String;
     fn open_data_folder(&self);
+    /// Re-opens the full-window «Что нового в 2.0» showcase (`UpdaterModel::show_whats_new`).
+    fn show_whats_new(&self);
+    /// Puts `text` on the general pasteboard (MCP connection snippets). Previews/tests override it.
+    fn copy_text(&self, text: &str) {
+        ember_platform::pasteboard::set_string(text);
+    }
 }
 
 /// Environment objects + backend for Settings / Onboarding.
@@ -118,37 +148,35 @@ impl SettingsDeps {
     }
 }
 
-/// `SettingsView.Tab`.
+/// Settings tabs (Ember 2.0: «Общие · Запись · Речь · Саммари · Интеграции · Обновления»).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SettingsTab {
     General,
     Recording,
-    Transcription,
+    Speech,
     Summary,
+    Integrations,
     Updates,
 }
 
 impl SettingsTab {
-    pub const ALL: [SettingsTab; 5] =
-        [SettingsTab::General, SettingsTab::Recording, SettingsTab::Transcription, SettingsTab::Summary, SettingsTab::Updates];
+    pub const ALL: [SettingsTab; 6] = [
+        SettingsTab::General,
+        SettingsTab::Recording,
+        SettingsTab::Speech,
+        SettingsTab::Summary,
+        SettingsTab::Integrations,
+        SettingsTab::Updates,
+    ];
 
     fn key(self) -> &'static str {
         match self {
             SettingsTab::General => "settings.tab.general",
             SettingsTab::Recording => "settings.tab.recording",
-            SettingsTab::Transcription => "settings.tab.transcription",
+            SettingsTab::Speech => "settings2.tab.speech",
             SettingsTab::Summary => "settings.tab.summary",
+            SettingsTab::Integrations => "settings2.tab.integrations",
             SettingsTab::Updates => "settings.tab.updates",
-        }
-    }
-
-    fn glyph(self) -> Glyph {
-        match self {
-            SettingsTab::General => Glyph::Settings,
-            SettingsTab::Recording => Glyph::Mic,
-            SettingsTab::Transcription => Glyph::Waves,
-            SettingsTab::Summary => Glyph::Sparkle,
-            SettingsTab::Updates => Glyph::Download,
         }
     }
 }
@@ -171,12 +199,7 @@ pub(crate) struct ViewState {
     pub launch_at_login: State<bool>,
     pub launch_needs_approval: State<bool>,
     pub pending_delete: State<Option<PendingModelDelete>>,
-    pub deepseek_draft: State<String>,
-    pub deepseek_models: State<Vec<String>>,
-    pub deepseek_checking: State<bool>,
-    pub deepseek_error: State<Option<String>>,
-    pub deepseek_has_key: State<bool>,
-    pub deepseek_list_failed: State<bool>,
+    pub cloud: cloud::CloudState,
     pub tab_ns: Namespace,
     pub seg_ns: Namespace,
 }
@@ -185,8 +208,8 @@ pub(crate) struct ViewState {
 #[derive(Clone, Debug, Default)]
 pub struct SettingsPreview {
     pub tab: Option<SettingsTab>,
-    pub deepseek_draft: Option<String>,
-    pub deepseek_error: Option<String>,
+    /// Pinned key form of one cloud provider.
+    pub cloud: Option<CloudPreview>,
     /// Show the delete-confirm dialog for this model id.
     pub pending_delete: Option<String>,
 }
@@ -208,12 +231,7 @@ pub fn settings_view_with(deps: &SettingsDeps, preview: SettingsPreview) -> View
             launch_at_login: scope.state(|| false),
             launch_needs_approval: scope.state(|| false),
             pending_delete: scope.state(|| p.pending_delete.as_deref().and_then(|id| pending_for(&deps, id))),
-            deepseek_draft: scope.state(|| p.deepseek_draft.clone().unwrap_or_default()),
-            deepseek_models: scope.state(Vec::new),
-            deepseek_checking: scope.state(|| false),
-            deepseek_error: scope.state(|| p.deepseek_error.clone()),
-            deepseek_has_key: scope.state(|| false),
-            deepseek_list_failed: scope.state(|| false),
+            cloud: cloud::CloudState::new(scope, p.cloud.as_ref()),
             tab_ns: scope.namespace(),
             seg_ns: scope.namespace(),
         };
@@ -303,7 +321,14 @@ fn confirm_model_delete(cx: &Ctx, pd: &PendingModelDelete) {
     }
 }
 
+/// The tab bar never truncates a label: six text-only segments fit the minimum window (920 pt,
+/// default sidebar) in ru and en; a very wide sidebar scrolls the strip horizontally instead.
+/// One structure at every width, so live resize never re-creates the bar.
 fn tab_bar(cx: &Ctx) -> View {
+    ScrollView::horizontal(tab_strip(cx)).shows_indicators(false).into_view()
+}
+
+fn tab_strip(cx: &Ctx) -> View {
     let current = cx.vs.tab.get();
     let items: Vec<View> = SettingsTab::ALL
         .iter()
@@ -321,12 +346,12 @@ fn tab_bar(cx: &Ctx) -> View {
             };
             Button::new(
                 move || with_animation(Animation::spring(0.35, 0.85), || tab.set(t)),
-                HStack::new(views![
-                    EmberIcon::with(t.glyph(), 14.0, 1.8, color),
-                    Text::new(cx.t(t.key())).font(EmberType::medium(13.5)).foreground(color),
-                ])
-                .spacing(7.0)
-                .padding_edges(Edges::HORIZONTAL, 15.0)
+                Text::new(cx.t(t.key()))
+                    .font(EmberType::medium(13.5))
+                    .foreground(color)
+                    .line_limit(Some(1))
+                    .fixed_size()
+                    .padding_edges(Edges::HORIZONTAL, 14.0)
                 .height(34.0)
                 .background(indicator)
                 .content_shape(Rectangle::new()),
@@ -340,14 +365,21 @@ fn tab_bar(cx: &Ctx) -> View {
         .padding(4.0)
         .background(EmberColor::SURFACE)
         .clip_shape(RoundedRectangle::new(11.0))
+        .fixed_size()
 }
 
+/// `switch tab { … }`: each tab is its own branch identity, so a tab switch removes the old tab's
+/// cards and inserts the new ones (cross-fade) instead of morphing the card at each position.
 fn content(cx: &Ctx) -> Vec<View> {
-    match cx.vs.tab.get() {
+    let tab = cx.vs.tab.get();
+    let views = match tab {
         SettingsTab::General => general::general_tab(cx),
         SettingsTab::Recording => recording::recording_tab(cx),
-        SettingsTab::Transcription => models::models_tab(cx, true),
-        SettingsTab::Summary => models::models_tab(cx, false),
+        SettingsTab::Speech => speech::speech_tab(cx),
+        SettingsTab::Summary => summary::summary_tab(cx),
+        SettingsTab::Integrations => integrations::integrations_tab(cx),
         SettingsTab::Updates => updates::updates_tab(cx),
-    }
+    };
+    let tag = tab as u8;
+    views.into_iter().map(|v| v.branch(tag)).collect()
 }

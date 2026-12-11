@@ -1,5 +1,5 @@
 //! Port of `Services/Summary/Sources/SummaryService.swift` — local MLX summaries
-//! (facts-verified pipeline), the DeepSeek cloud path and model download state.
+//! (facts-verified pipeline), the cloud path (DeepSeek / GLM) and model download state.
 //!
 //! Threading (ARCHITECTURE §4.1): `SummaryService` is a `Clone + Send + Sync` handle.
 //! `ensure_loaded` / `summarize` / `summarize_cloud` are BLOCKING — call them from a
@@ -19,7 +19,7 @@ use ember_platform::http::CancelToken;
 use ember_platform::hw::{self, ThermalState};
 use ember_platform::paths;
 
-use crate::deepseek::{self, ClientError, DeepSeekClient};
+use crate::cloud::{self, ClientError, CloudClient, CloudCredential};
 use crate::prompts;
 use crate::text::{gcount, gsuffix};
 
@@ -62,7 +62,7 @@ struct Inner {
     state: Mutex<State>,
     abort_requested: Arc<AtomicBool>,
     on_change: Mutex<Option<SummaryCallback>>,
-    cloud: DeepSeekClient,
+    cloud: CloudClient,
 }
 
 #[derive(Clone)]
@@ -79,6 +79,11 @@ impl Default for SummaryService {
 /// `isDownloaded(_:)` (SS:43-47).
 pub fn is_downloaded(repo_id: &str) -> bool {
     hub::is_downloaded(&paths::mlx_model_dir(repo_id))
+}
+
+/// Pinned Hub commit of a catalog repo (`SummaryModelSpec::revision`; `None` = `main`).
+pub fn pinned_revision(repo_id: &str) -> Option<&'static str> {
+    SummaryCatalog::ALL.iter().find(|m| m.repo_id == repo_id).and_then(|m| m.revision)
 }
 
 /// `hasEnoughRAM(minGB:physicalGB:)` (SS:168-170).
@@ -201,7 +206,9 @@ pub fn run_pipeline(
     }
 }
 
-/// `GenerateParameters` of `generateOnce` (SS:288-293).
+/// `GenerateParameters` of `generateOnce` (SS:288-293). Rust-port addition: CJK tokens are
+/// always banned ([`ember_llm::script_guard`]) — summaries are Russian or English only, and
+/// Qwen-family models occasionally code-switch into Chinese («可能存在» from Qwen3.5 4B).
 pub fn summary_parameters(max_tokens: u32) -> GenerateParameters {
     GenerateParameters {
         max_tokens: Some(max_tokens as usize),
@@ -212,6 +219,7 @@ pub fn summary_parameters(max_tokens: u32) -> GenerateParameters {
         repetition_penalty: Some(1.1),
         repetition_context_size: 128,
         prefill_step_size: 1024,
+        suppress_cjk: true,
         ..Default::default()
     }
 }
@@ -233,11 +241,11 @@ pub fn summary_chat_input(model_type: &str, user_prompt: &str) -> (String, Optio
 impl SummaryService {
     /// `init()` → `refreshStates()`.
     pub fn new() -> Self {
-        Self::with_client(DeepSeekClient::default())
+        Self::with_client(CloudClient::default())
     }
 
-    /// Same as `new` with another DeepSeek endpoint (tests: local mock server).
-    pub fn with_client(cloud: DeepSeekClient) -> Self {
+    /// Same as `new` with other cloud endpoints (tests: local mock server).
+    pub fn with_client(cloud: CloudClient) -> Self {
         let s = Self {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
@@ -390,7 +398,9 @@ impl SummaryService {
                 }
             })
         };
-        let result = hub::download(repo_id, &dir, cancel, &|bytes| in_flight.store(bytes, Ordering::Relaxed));
+        let result = hub::download(repo_id, pinned_revision(repo_id), &dir, cancel, &|bytes| {
+            in_flight.store(bytes, Ordering::Relaxed)
+        });
         poll_stop.store(true, Ordering::SeqCst);
         let _ = poll.join();
         if cancel.is_cancelled() {
@@ -480,7 +490,7 @@ impl SummaryService {
         let dir = paths::mlx_model_dir(repo_id);
         let result = (|| {
             if !is_downloaded(repo_id) {
-                hub::download(repo_id, &dir, cancel, &|_| {})?;
+                hub::download(repo_id, pinned_revision(repo_id), &dir, cancel, &|_| {})?;
             }
             ModelContainer::load(&dir)
         })();
@@ -579,12 +589,12 @@ impl SummaryService {
         SummarySanitize::clean(&think_stripper::strip(&raw), transcript)
     }
 
-    /// `summarizeCloud(key:model:transcript:languageCode:systemOverride:)` (SS:245-262).
-    /// Blocking; any error → caller falls back to local. `cancel` = Swift task
-    /// cancellation (drainTask.cancel): aborts the request and skips the 65 536 retry.
+    /// `summarizeCloud(key:model:transcript:languageCode:systemOverride:)` (SS:245-262) for the
+    /// credential's provider. Blocking; any error → caller falls back to local. `cancel` =
+    /// Swift task cancellation (drainTask.cancel): aborts the request and skips the 65 536 retry.
     pub fn summarize_cloud(
         &self,
-        key: &str,
+        cred: &CloudCredential,
         model: &str,
         transcript: &str,
         language_code: &str,
@@ -593,7 +603,7 @@ impl SummaryService {
     ) -> Result<String, ClientError> {
         self.set_status(SummaryStatus::Generating);
         let result = (|| {
-            let capped = gsuffix(transcript, 400_000);
+            let capped = gsuffix(transcript, cred.provider.max_transcript_chars());
             let system = system_override.map(str::to_string).unwrap_or_else(|| prompts::system(language_code));
             let user = prompts::user(
                 capped,
@@ -602,8 +612,8 @@ impl SummaryService {
                 &SummaryGrounding::key_numbers(capped, 20),
                 language_code,
             );
-            let raw = deepseek::complete_summary(&|| cancel.is_cancelled(), &mut |max| {
-                self.inner.cloud.chat(key, model, &system, &user, max, None, cancel)
+            let raw = cloud::complete_summary(&|| cancel.is_cancelled(), &mut |max| {
+                self.inner.cloud.chat(cred, model, &system, &user, max, None, cancel)
             })?;
             let md = SummarySanitize::clean(&think_stripper::strip(&raw), transcript);
             if md.is_empty() {
@@ -617,8 +627,8 @@ impl SummaryService {
         result
     }
 
-    /// The DeepSeek client this service uses (`resolveModel` before every cloud summary).
-    pub fn cloud(&self) -> &DeepSeekClient {
+    /// The cloud client this service uses (`resolve_model` before every cloud summary).
+    pub fn cloud(&self) -> &CloudClient {
         &self.inner.cloud
     }
 }
@@ -652,7 +662,20 @@ mod tests {
         use ember_core::AppLanguage;
         assert_eq!(summary_language_code(AppLanguage::Ru), "ru");
         assert_eq!(summary_language_code(AppLanguage::En), "en");
-        assert_eq!(summary_language_code(AppLanguage::Zh), "zh");
+    }
+
+    #[test]
+    fn summary_parameters_ban_cjk() {
+        let p = summary_parameters(1024);
+        assert!(p.suppress_cjk);
+        assert_eq!((p.max_tokens, p.temperature, p.top_p, p.kv_bits), (Some(1024), 0.5, 0.95, Some(8)));
+    }
+
+    #[test]
+    fn gigachat_downloads_are_pinned() {
+        assert_eq!(pinned_revision("Rocktalkai/GigaChat3.1-10B-A1.8B-MLX-4bit"), Some("8b028531cd856d0b558c0c26d273dc298b4bc3a4"));
+        assert_eq!(pinned_revision("mlx-community/Qwen3.5-4B-4bit"), None);
+        assert_eq!(pinned_revision("unknown/repo"), None);
     }
 
     // SplitChunksTests (SummaryLogicTests.swift:274-302).

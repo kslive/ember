@@ -1,6 +1,8 @@
-// Screen guard for live QA (scripts/live-qa.sh): polls the window server every 50 ms while the
-// app under test runs and records every window of that process that a user could see — on
-// screen, alpha > 0, intersecting a display — as a failed `screen-guard` line of results.jsonl.
+// Screen guard for live QA (scripts/live-qa.sh): polls the window server every 20 ms while the
+// app under test runs. The first window of that process a user could see — on screen, alpha > 0,
+// intersecting a display — is recorded as a failed `screen-guard` line of results.jsonl and the
+// app is killed at once (SIGKILL: nothing may stay on the user's screen to be clicked); live-qa.sh
+// then aborts the run.
 //
 //   qa-window-watch <pid> <results.jsonl> <scenario>
 import CoreGraphics
@@ -30,26 +32,26 @@ func append(_ obj: [String: Any]) {
     h.closeFile()
 }
 
-var seen = Set<Int>()
 while kill(pid, 0) == 0 {
     let screens = displays()
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     for w in list where (w[kCGWindowOwnerPID as String] as? Int32) == pid {
         let num = w[kCGWindowNumber as String] as? Int ?? 0
         let alpha = w[kCGWindowAlpha as String] as? Double ?? 1
-        guard alpha > 0.01, !seen.contains(num),
+        guard alpha > 0.01,
               let b = w[kCGWindowBounds as String] as? NSDictionary,
               let r = CGRect(dictionaryRepresentation: b as CFDictionary),
               r.width > 1, r.height > 1,
               screens.contains(where: { $0.intersects(r) }) else { continue }
-        seen.insert(num)
+        kill(pid, SIGKILL)
         let layer = w[kCGWindowLayer as String] as? Int ?? 0
         let name = w[kCGWindowName as String] as? String ?? ""
         append([
             "t": Date().timeIntervalSince1970, "scenario": scenario, "i": -2, "step": "screen-guard", "ok": false, "ms": 0,
-            "detail": String(format: "window %d visible on screen: layer %d, alpha %.2f, frame (%.0f, %.0f %.0f×%.0f) %@",
+            "detail": String(format: "window %d visible on screen: layer %d, alpha %.2f, frame (%.0f, %.0f %.0f×%.0f) %@ — app killed",
                              num, layer, alpha, r.minX, r.minY, r.width, r.height, name),
         ])
+        exit(1)
     }
-    usleep(50_000)
+    usleep(20_000)
 }

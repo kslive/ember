@@ -201,6 +201,11 @@ pub trait ViewExt: IntoView + Sized {
     fn id(self, id: impl Hash) -> View {
         self.into_view().modified(Modifier::Id(hash_of(&id)))
     }
+    /// Marks the branch of an `if`/`else` or `switch` this view belongs to (SwiftUI's
+    /// `_ConditionalContent` identity): `match tab { A => a.branch(Tab::A), B => b.branch(Tab::B) }`.
+    fn branch(self, tag: impl Hash) -> View {
+        self.into_view().modified(Modifier::Branch(hash_of(&tag)))
+    }
     fn equatable(self, h: impl Hash) -> View {
         self.into_view().modified(Modifier::Equatable(hash_of(&h)))
     }

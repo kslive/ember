@@ -20,7 +20,10 @@ use ember_platform::calendar::Access;
 use ember_platform::http::CancelToken;
 use ember_platform::notify::AuthStatus;
 use ember_store::MeetingStore;
-use ember_summary::{LiveContextEngine, LiveContextEntry, LiveEvent, Phase, SummaryEvent, SummaryService, SummaryStatus};
+use ember_summary::{
+    CloudCredential, CloudProvider, LiveContextEngine, LiveContextEntry, LiveEvent, Phase, SummaryEvent, SummaryService,
+    SummaryStatus,
+};
 
 pub type Listener<E> = Arc<dyn Fn(E) + Send + Sync>;
 
@@ -69,11 +72,10 @@ pub trait AsrApi: Send + Sync {
         samples: &[f32],
         meeting_id: &str,
         source: TranscriptSource,
-        language: &str,
         engine: TranscriptionEngine,
     ) -> Vec<TranscriptSegment>;
-    /// `transcribe(url:meetingId:language:strict:)` — mixed-file fallback, blocking.
-    fn transcribe_url(&self, url: &Path, meeting_id: &str, language: &str, strict: bool) -> Vec<TranscriptSegment>;
+    /// `transcribe(url:meetingId:)` — mixed-file fallback, blocking.
+    fn transcribe_url(&self, url: &Path, meeting_id: &str) -> Vec<TranscriptSegment>;
     fn start_download(&self, id: &str);
     fn cancel_download(&self, id: &str);
     fn cancel_all_downloads(&self);
@@ -81,7 +83,7 @@ pub trait AsrApi: Send + Sync {
     fn refresh_states(&self);
 }
 
-/// `SummaryService` + the `DeepSeekClient` calls `AppModel.cloudSummary` makes.
+/// `SummaryService` + the cloud-client calls `AppModel.cloudSummary` makes.
 pub trait SummaryApi: Send + Sync {
     fn set_listener(&self, listener: Listener<SummaryEvent>);
     fn status(&self) -> SummaryStatus;
@@ -94,10 +96,11 @@ pub trait SummaryApi: Send + Sync {
     fn unload(&self);
     fn request_abort(&self);
     fn abort_requested(&self) -> bool;
-    /// `DeepSeekClient.resolveModel(key:stored:preferFast:)`, blocking. Err = error description.
+    /// `DeepSeekClient.resolveModel(key:stored:preferFast:)` for the credential's provider,
+    /// blocking. Err = error description.
     fn resolve_cloud_model(
         &self,
-        key: &str,
+        cred: &CloudCredential,
         stored: Option<&str>,
         prefer_fast: bool,
         cancel: &CancelToken,
@@ -105,7 +108,7 @@ pub trait SummaryApi: Send + Sync {
     /// `summarizeCloud(...)`, blocking. Err = error description.
     fn summarize_cloud(
         &self,
-        key: &str,
+        cred: &CloudCredential,
         model: &str,
         transcript: &str,
         language_code: &str,
@@ -155,8 +158,8 @@ pub trait PlatformApi: Send + Sync {
     fn launch_at_login_state(&self) -> (bool, bool);
     /// `LaunchAtLogin.setEnabled(_:)`.
     fn set_launch_at_login(&self, on: bool) -> bool;
-    /// `SettingsStore.deepseekKey()`.
-    fn deepseek_key(&self) -> Option<String>;
+    /// `SettingsStore.deepseekKey()` for any cloud provider (SecretStore).
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String>;
 }
 
 /// Everything `AppModel.init` constructs (AM:23-30), in Swift order.
@@ -284,13 +287,12 @@ impl AsrApi for TranscriptionService {
         samples: &[f32],
         meeting_id: &str,
         source: TranscriptSource,
-        language: &str,
         engine: TranscriptionEngine,
     ) -> Vec<TranscriptSegment> {
-        ember_asr::final_pass::transcribe_channel(self, samples, meeting_id, source, language, engine)
+        ember_asr::final_pass::transcribe_channel(self, samples, meeting_id, source, engine)
     }
-    fn transcribe_url(&self, url: &Path, meeting_id: &str, language: &str, strict: bool) -> Vec<TranscriptSegment> {
-        TranscriptionService::transcribe_url(self, url, meeting_id, Some(language), strict)
+    fn transcribe_url(&self, url: &Path, meeting_id: &str) -> Vec<TranscriptSegment> {
+        TranscriptionService::transcribe_url(self, url, meeting_id)
     }
     fn start_download(&self, id: &str) {
         TranscriptionService::start_download(self, id);
@@ -339,23 +341,23 @@ impl SummaryApi for SummaryService {
     }
     fn resolve_cloud_model(
         &self,
-        key: &str,
+        cred: &CloudCredential,
         stored: Option<&str>,
         prefer_fast: bool,
         cancel: &CancelToken,
     ) -> Result<Option<String>, String> {
-        self.cloud().resolve_model(key, stored, prefer_fast, cancel).map_err(|e| format!("{e:?}"))
+        self.cloud().resolve_model(cred, stored, prefer_fast, cancel).map_err(|e| format!("{e:?}"))
     }
     fn summarize_cloud(
         &self,
-        key: &str,
+        cred: &CloudCredential,
         model: &str,
         transcript: &str,
         language_code: &str,
         system_override: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<String, String> {
-        SummaryService::summarize_cloud(self, key, model, transcript, language_code, system_override, cancel)
+        SummaryService::summarize_cloud(self, cred, model, transcript, language_code, system_override, cancel)
             .map_err(|e| format!("{e:?}"))
     }
     fn start_download(&self, id: &str, repo_id: &str) {
@@ -460,7 +462,7 @@ impl PlatformApi for SystemPlatform {
     fn set_launch_at_login(&self, on: bool) -> bool {
         ember_platform::login_item::set_enabled(on)
     }
-    fn deepseek_key(&self) -> Option<String> {
-        ember_store::secret_store::deepseek_key()
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String> {
+        ember_store::secret_store::cloud_key(provider)
     }
 }

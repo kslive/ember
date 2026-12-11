@@ -11,10 +11,12 @@ use ember_core::models::{ModelDownloadState, SummaryCatalog, TranscriptionCatalo
 use ember_core::prefs::{MemoryPrefs, PrefsBackend};
 use ember_core::summary_templates::{SummaryTemplate, SummaryTemplates};
 use ember_core::toast::ToastTone;
-use ember_core::{AccentPreset, AppLanguage, AppTheme, LocaleManager, SettingsStore, ThemeManager};
+use ember_core::{
+    AccentPreset, AppLanguage, AppTheme, CloudProvider, CloudRegion, LocaleManager, SettingsStore, ThemeManager,
+};
 use ember_ui::prelude::*;
 
-use super::{CalendarAccess, DeviceOption, SettingsBackend, SettingsDeps, UpdaterPhase};
+use super::{CalendarAccess, CloudKeyError, DeviceOption, KeyCheckDone, SettingsBackend, SettingsDeps, UpdaterPhase};
 
 /// `SettingsFixture` + the stub services of the Swift side.
 #[derive(Default)]
@@ -27,8 +29,15 @@ pub struct PreviewBackend {
     pub calendar: Option<CalendarAccess>,
     pub login: bool,
     pub approval: bool,
-    pub key: RefCell<Option<String>>,
-    pub models: Option<Vec<String>>,
+    /// Stored cloud keys per provider.
+    pub keys: RefCell<HashMap<CloudProvider, String>>,
+    /// `GET /models` per provider; a missing provider fails (check: invalid key, refresh:
+    /// unreachable).
+    pub models: HashMap<CloudProvider, Vec<String>>,
+    /// Region a successful key check reports.
+    pub region: CloudRegion,
+    /// Texts the MCP copy buttons "copied" (never the real pasteboard).
+    pub copied: RefCell<Vec<String>>,
 }
 
 impl SettingsBackend for PreviewBackend {
@@ -86,20 +95,34 @@ impl SettingsBackend for PreviewBackend {
     fn audio_outputs(&self) -> Vec<DeviceOption> {
         Vec::new()
     }
-    fn deepseek_key(&self) -> Option<String> {
-        self.key.borrow().clone()
+    fn cloud_key(&self, provider: CloudProvider) -> Option<String> {
+        self.keys.borrow().get(&provider).cloned()
     }
-    fn load_deepseek_key(&self, done: Box<dyn FnOnce(Option<String>)>) {
-        done(self.key.borrow().clone())
+    fn load_cloud_key(&self, provider: CloudProvider, done: Box<dyn FnOnce(Option<String>)>) {
+        done(self.cloud_key(provider))
     }
-    fn set_deepseek_key(&self, key: &str) {
-        *self.key.borrow_mut() = Some(key.into());
+    fn set_cloud_key(&self, provider: CloudProvider, key: &str) {
+        self.keys.borrow_mut().insert(provider, key.into());
     }
-    fn delete_deepseek_key(&self) {
-        *self.key.borrow_mut() = None;
+    fn delete_cloud_key(&self, provider: CloudProvider) {
+        self.keys.borrow_mut().remove(&provider);
     }
-    fn list_deepseek_models(&self, _: String, done: Box<dyn FnOnce(Result<Vec<String>, ()>)>) {
-        done(self.models.clone().ok_or(()));
+    fn check_cloud_key(
+        &self,
+        provider: CloudProvider,
+        _: String,
+        done: KeyCheckDone,
+    ) {
+        done(self.models.get(&provider).cloned().map(|m| (self.region, m)).ok_or(CloudKeyError::Invalid));
+    }
+    fn list_cloud_models(
+        &self,
+        provider: CloudProvider,
+        _: String,
+        _: CloudRegion,
+        done: Box<dyn FnOnce(Result<Vec<String>, CloudKeyError>)>,
+    ) {
+        done(self.models.get(&provider).cloned().ok_or(CloudKeyError::Unreachable));
     }
     fn load_launch_at_login(&self, done: Box<dyn FnOnce(bool, bool)>) {
         done(self.login, self.approval)
@@ -123,19 +146,22 @@ impl SettingsBackend for PreviewBackend {
         "/Users/kslff/ember-rs-lab/Settings/ref-home/Library/Application Support/Ember".into()
     }
     fn open_data_folder(&self) {}
+    fn show_whats_new(&self) {}
+    fn copy_text(&self, text: &str) {
+        self.copied.borrow_mut().push(text.to_string());
+    }
 }
 
 pub fn mixed_transcription() -> HashMap<String, ModelDownloadState> {
     HashMap::from([
-        ("openai_whisper-large-v3_turbo".into(), ModelDownloadState::Ready),
-        ("gigaam-v3-rnnt".into(), ModelDownloadState::Ready),
-        ("openai_whisper-medium".into(), ModelDownloadState::Downloading(0.42)),
-        ("openai_whisper-small".into(), ModelDownloadState::Failed("Network connection lost".into())),
+        ("tinyasr-en-ru-uk".into(), ModelDownloadState::Ready),
+        ("gigaam-v3-rnnt".into(), ModelDownloadState::Downloading(0.42)),
     ])
 }
 
 pub fn mixed_summary() -> HashMap<String, ModelDownloadState> {
     HashMap::from([
+        ("qwen3.5:4b".into(), ModelDownloadState::Ready),
         ("qwen3:4b-2507".into(), ModelDownloadState::Ready),
         ("qwen3:1.7b-dwq".into(), ModelDownloadState::Ready),
         ("qwen3:8b-dwq".into(), ModelDownloadState::Downloading(0.63)),
@@ -175,3 +201,23 @@ pub fn preview_deps(lang: AppLanguage, scheme: ColorScheme, fx: PreviewBackend, 
     }
 }
 
+impl PreviewBackend {
+    /// A realistic library for screenshots: mixed model states, calendar access granted, launch
+    /// at login on.
+    pub fn rich() -> PreviewBackend {
+        PreviewBackend {
+            transcription: mixed_transcription(),
+            summary: mixed_summary(),
+            calendar: Some(CalendarAccess::Granted),
+            login: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// Store values matching [`PreviewBackend::rich`]: calendar titles and live notes (local) on.
+pub fn rich_store(s: &mut SettingsStore) {
+    s.set_calendar_titles_enabled(true);
+    s.set_live_overlay(true);
+    s.set_live_overlay_model("local");
+}

@@ -1,6 +1,7 @@
 //! `Sidebar` (`App/Sources/Sidebar.swift`): logo, search (⌘F / Esc), Home/Settings nav, recording
 //! badge, meetings grouped by date with rename/delete context menu, empty states.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -177,6 +178,38 @@ pub fn groups(meetings: &[Meeting], query: &str, language: AppLanguage) -> Vec<G
         .collect()
 }
 
+/// [`groups`] memo for the sidebar, which re-renders on every app state change: classifying each
+/// meeting through `NSCalendar` (`isDateInToday`/`isDateInYesterday`/`startOfDay`) cost ~1.5 ms
+/// per render with 160 meetings. Valid while meetings, query and language are unchanged, and until
+/// the next local midnight (Today/Yesterday labels and the current year move then).
+fn cached_groups(meetings: &[Meeting], query: &str, language: AppLanguage) -> Rc<Vec<Group>> {
+    struct Memo {
+        meetings: Vec<Meeting>,
+        query: String,
+        language: AppLanguage,
+        until: SystemTime,
+        groups: Rc<Vec<Group>>,
+    }
+    thread_local! {
+        static MEMO: RefCell<Option<Memo>> = const { RefCell::new(None) };
+    }
+    let now = SystemTime::now();
+    MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(m) = memo.as_ref()
+            && now < m.until
+            && m.language == language
+            && m.query == query
+            && m.meetings == meetings
+        {
+            return m.groups.clone();
+        }
+        let groups = Rc::new(groups(meetings, query, language));
+        *memo = Some(Memo { meetings: meetings.to_vec(), query: query.to_string(), language, until: format::start_of_next_day(now), groups: groups.clone() });
+        groups
+    })
+}
+
 fn group_label(g: DateGroup, language: AppLanguage) -> String {
     match g {
         DateGroup::Today => ember_core::LocalizedStrings::lookup(language, "sidebar.today"),
@@ -184,12 +217,7 @@ fn group_label(g: DateGroup, language: AppLanguage) -> String {
         DateGroup::Day(d) => {
             let year = |t: SystemTime| format::date_current_locale(t, "yyyy");
             let same_year = year(d) == year(SystemTime::now());
-            let fmt = match (language == AppLanguage::Zh, same_year) {
-                (true, true) => "M月d日",
-                (true, false) => "yyyy年M月d日",
-                (false, true) => "d MMM",
-                (false, false) => "d MMM yyyy",
-            };
+            let fmt = if same_year { "d MMM" } else { "d MMM yyyy" };
             format::date(d, fmt, language.bcp47())
         }
     }
@@ -202,7 +230,7 @@ fn section_header(text: &str) -> View {
 fn meetings_section(locale: &State<LocaleManager>, props: &SidebarProps, query: &str) -> View {
     let language = locale.with(|l| l.language);
     let t = |k: &str| locale.with(|l| l.t(k));
-    let groups = groups(&props.meetings, query, language);
+    let groups = cached_groups(&props.meetings, query, language);
     if groups.is_empty() {
         let searching = !swift_str::trim_ws(query).is_empty();
         let lines: Vec<View> = if searching {
@@ -228,7 +256,7 @@ fn meetings_section(locale: &State<LocaleManager>, props: &SidebarProps, query: 
         .padding_edges(Edges::HORIZONTAL, 12.0);
     }
     let mut rows: Vec<View> = Vec::new();
-    for g in &groups {
+    for g in groups.iter() {
         rows.push(
             HStack::new(views![
                 section_header(&g.label),

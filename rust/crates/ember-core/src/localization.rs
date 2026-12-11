@@ -1,5 +1,7 @@
 //! `Localization/Localization.swift` + `LocalizedStrings.swift`: languages, the runtime
-//! locale manager and the en/ru/zh string tables (generated, see `gen/generate.sh`).
+//! locale manager and the en/ru string tables (generated, see `gen/generate.sh`). Ember 2.0
+//! dropped 1.7.1's Chinese (`zh`); users who had it are moved to English by
+//! [`crate::chinese_removal`].
 
 use crate::generated::strings;
 use crate::models::{TranscriptionEngine, TranscriptionModelSpec};
@@ -10,18 +12,16 @@ use crate::prefs;
 pub enum AppLanguage {
     En,
     Ru,
-    Zh,
 }
 
 impl AppLanguage {
     /// `AppLanguage.allCases` (declaration order).
-    pub const ALL_CASES: [AppLanguage; 3] = [AppLanguage::En, AppLanguage::Ru, AppLanguage::Zh];
+    pub const ALL_CASES: [AppLanguage; 2] = [AppLanguage::En, AppLanguage::Ru];
 
     pub fn raw_value(self) -> &'static str {
         match self {
             AppLanguage::En => "en",
             AppLanguage::Ru => "ru",
-            AppLanguage::Zh => "zh",
         }
     }
 
@@ -30,7 +30,6 @@ impl AppLanguage {
         match raw {
             "en" => Some(AppLanguage::En),
             "ru" => Some(AppLanguage::Ru),
-            "zh" => Some(AppLanguage::Zh),
             _ => None,
         }
     }
@@ -44,7 +43,6 @@ impl AppLanguage {
         match self {
             AppLanguage::En => "English",
             AppLanguage::Ru => "Русский",
-            AppLanguage::Zh => "简体中文",
         }
     }
 
@@ -52,7 +50,6 @@ impl AppLanguage {
         match self {
             AppLanguage::En => "en-US",
             AppLanguage::Ru => "ru-RU",
-            AppLanguage::Zh => "zh-CN",
         }
     }
 
@@ -60,7 +57,6 @@ impl AppLanguage {
         match self {
             AppLanguage::En => "🇬🇧",
             AppLanguage::Ru => "🇷🇺",
-            AppLanguage::Zh => "🇨🇳",
         }
     }
 
@@ -86,8 +82,9 @@ impl LocaleManager {
     pub const STORAGE_KEY: &'static str = "ember.language";
 
     /// `LocaleManager.init(language:)`: explicit language, else the stored one, else the
-    /// first-launch system rule (`Locale.preferredLanguages.first`: `ru*`→ru, `zh*`→zh,
-    /// else en), which is persisted immediately. Localization.swift:52-64.
+    /// first-launch system rule (`Locale.preferredLanguages.first`: `ru*`→ru, else en — a
+    /// `zh*` system language is English since 2.0), which is persisted immediately.
+    /// Localization.swift:52-64.
     pub fn new(language: Option<AppLanguage>) -> LocaleManager {
         Self::with_prefs(language, prefs::standard(), preferred_language_first)
     }
@@ -110,15 +107,10 @@ impl LocaleManager {
         LocaleManager { language, prefs }
     }
 
-    /// First-launch rule on a BCP-47 tag (`hasPrefix("ru")` → ru, `hasPrefix("zh")` → zh, else en).
+    /// First-launch rule on a BCP-47 tag (`hasPrefix("ru")` → ru, else en; 1.7.1's `zh` → zh
+    /// arm is gone with the language).
     pub fn resolve_system_language(preferred: &str) -> AppLanguage {
-        if crate::swift_str::has_prefix(preferred, "ru") {
-            AppLanguage::Ru
-        } else if crate::swift_str::has_prefix(preferred, "zh") {
-            AppLanguage::Zh
-        } else {
-            AppLanguage::En
-        }
+        if crate::swift_str::has_prefix(preferred, "ru") { AppLanguage::Ru } else { AppLanguage::En }
     }
 
     /// `setLanguage(_:)`: updates the language and persists it (the 0.3 s easeInOut is the UI's job).
@@ -145,7 +137,6 @@ impl LocaleManager {
             TranscriptionEngine::GigaAM => {
                 self.t("model.gigaam.desc") + " · " + &self.t_args("model.ramHint", &[("g", &ram)])
             }
-            TranscriptionEngine::WhisperKit => self.t_args("model.ramHint", &[("g", &ram)]),
         }
     }
 }
@@ -164,23 +155,167 @@ pub fn preferred_language_first() -> Option<String> {
     objc2_foundation::NSLocale::preferredLanguages().iter().next().map(|s| s.to_string())
 }
 
+/// Strings added by the Rust port (no Swift 1.7.1 counterpart): `(key, en, ru)`, sorted by
+/// key. Consulted after the generated tables; a key must never shadow a generated one (tested).
+/// Every crate adding user-facing text that Swift 1.7.1 did not have puts it here.
+pub static RUST_ONLY_STRINGS: &[(&str, &str, &str)] = &[
+    (
+        "model.gigachat.desc",
+        "Sber's GigaChat 3.1 Lightning, trained for Russian. Mixture of experts: 10B weights, only 1.8B active per token — runs about as fast as a 2–3B model",
+        "GigaChat 3.1 Lightning от Сбера, обучена для русского языка. Смесь экспертов: 10B весов, на каждый токен работает только 1.8B — по скорости как модель на 2–3B",
+    ),
+    (
+        "model.qwen35.desc",
+        "New 2026 generation: hybrid linear attention keeps long meetings fast and light on memory; Russian transcripts take ~15% fewer tokens",
+        "Новое поколение 2026 года: гибридное линейное внимание — длинные встречи обрабатываются быстрее и с меньшим расходом памяти; русская расшифровка занимает ~15% меньше токенов",
+    ),
+    (
+        "model.qwen35_9b.desc",
+        "Largest of the new generation and the most accurate on Russian benchmarks; about 2× slower than Qwen3.5 4B on long meetings. Takes ~6.5 GB of memory while summarizing — for Macs with 16 GB or more",
+        "Самая крупная модель нового поколения и самая точная на русских бенчмарках; на длинных встречах примерно вдвое медленнее Qwen3.5 4B. Во время конспекта занимает ~6,5 ГБ памяти — для Маков с 16 ГБ и больше",
+    ),
+    ("models.group.next", "New generation — Qwen3.5 · GigaChat", "Новое поколение — Qwen3.5 · GigaChat"),
+    ("overlay2.unavailable", "AI unavailable — check the cloud key, connection or local model. Retrying…", "ИИ недоступен — проверьте ключ облака, сеть или локальную модель. Пробую снова…"),
+    ("settings.cloud.active", "Key active", "Ключ активен"),
+    ("settings.cloud.checking", "Checking…", "Проверяю…"),
+    ("settings.cloud.delete", "Delete key", "Удалить ключ"),
+    ("settings.cloud.invalid", "The key didn't work — check it", "Ключ не подошёл — проверьте его"),
+    ("settings.cloud.local", "On this Mac", "На Mac"),
+    ("settings.cloud.localNote", "Nothing leaves your Mac.", "Ничего не уходит с Mac."),
+    ("settings.cloud.model", "Model", "Модель"),
+    ("settings.cloud.offline", "{name} is unreachable — using the local model", "{name} недоступен — работает локальная модель"),
+    ("settings.cloud.privacy", "The transcript goes to {name} servers.", "Транскрипт уходит на серверы {name}."),
+    ("settings.cloud.save", "Verify & save", "Проверить и сохранить"),
+    ("settings.cloud.title", "Where to make summaries", "Где делать саммари"),
+    ("settings.cloud.unreachable", "No connection to {name} — try later", "Нет связи с {name} — попробуйте позже"),
+    ("settings2.autoSummary", "Summary after recording", "Саммари после записи"),
+    ("settings2.autoSummary.desc", "When off, create it from the meeting", "Если выключено — создайте вручную в карточке встречи"),
+    ("settings2.calendar.denied", "No access", "Нет доступа"),
+    ("settings2.calendar.desc", "Uses the event that's on when recording starts", "Берём название события, которое идёт во время записи"),
+    ("settings2.calendar.granted", "Access granted", "Доступ есть"),
+    ("settings2.calendar.open", "Open Settings", "Открыть настройки"),
+    ("settings2.data", "Data location", "Где хранятся данные"),
+    ("settings2.data.desc", "Meetings, transcripts and summaries", "Встречи, расшифровки и саммари"),
+    ("settings2.deferred", "Process after calls", "Обрабатывать после звонков"),
+    ("settings2.deferred.desc", "Back-to-back calls? Processing waits so your Mac stays fast", "Звонки подряд? Расшифровка подождёт, чтобы Mac не тормозил"),
+    ("settings2.deferred.needsAuto", "Works with automatic summaries (Summary tab)", "Работает вместе с автосаммари (вкладка «Саммари»)"),
+    ("settings2.devices.desc", "Used for new recordings", "Будут использоваться в новых записях"),
+    ("settings2.export", "Markdown folder", "Папка для Markdown"),
+    ("settings2.export.desc", "Exported .md files go here — works as an Obsidian vault", "Сюда сохраняются .md — подходит как хранилище Obsidian"),
+    ("settings2.gigaam.ruOnly", "GigaAM recognizes Russian only", "GigaAM распознаёт только русскую речь"),
+    ("settings2.group.calls", "Calls", "Звонки"),
+    ("settings2.group.compact", "Compact — TinyASR", "Компактная — TinyASR"),
+    ("settings2.group.data", "Data", "Данные"),
+    ("settings2.group.export", "Export", "Экспорт"),
+    ("settings2.group.live", "Live notes", "Подсказки во время звонка"),
+    ("settings2.group.localModels", "Local models", "Локальные модели"),
+    ("settings2.group.russian", "Russian — GigaAM", "Для русского — GigaAM"),
+    ("settings2.group.speechModels", "Recognition models", "Модели распознавания"),
+    ("settings2.language.desc", "Speech language is set in the Speech tab", "Язык распознавания — во вкладке «Речь»"),
+    ("settings2.launchAtLogin", "Open at login", "Открывать при входе в систему"),
+    ("settings2.launchAtLogin.approve", "Allow it in System Settings → Login Items", "Разрешите в Настройках → Объекты входа"),
+    ("settings2.launchAtLogin.desc", "So call recording is ready right away", "Чтобы автозапись звонков работала сразу"),
+    ("settings2.live", "Live notes during calls", "Конспект поверх окон"),
+    ("settings2.live.cloudNeedsKey", "Cloud needs a key — add it in the Summary tab", "Для облака нужен ключ — добавьте его во вкладке «Саммари»"),
+    ("settings2.live.desc", "A small panel with topics and points as the call goes", "Темы и тезисы разговора в маленьком окне, по ходу звонка"),
+    ("settings2.live.model", "Runs on", "Чем генерировать"),
+    ("settings2.live.needsModel", "This model isn't downloaded yet", "Модель ещё не скачана"),
+    ("settings2.live.unavailable", "Needs the Qwen3 1.7B model or a cloud key", "Нужна модель Qwen3 1.7B или ключ облака"),
+    ("settings2.mcp.access", "Agent access to meetings", "Доступ агентов к встречам"),
+    ("settings2.mcp.access.desc", "Claude Code, Codex, Cursor and others can read transcripts and summaries. Read-only, nothing leaves this Mac", "Claude Code, Codex, Cursor и другие смогут читать расшифровки и саммари. Только чтение, всё остаётся на Mac"),
+    ("settings2.mcp.copied", "Copied", "Скопировано"),
+    ("settings2.mcp.copy", "Copy", "Копировать"),
+    ("settings2.mcp.group", "AI agents (MCP)", "ИИ-агенты (MCP)"),
+    ("settings2.mcp.hint.cli", "Run in Terminal", "Выполните в Терминале"),
+    ("settings2.mcp.hint.cursor", "Paste into ~/.cursor/mcp.json", "Вставьте в ~/.cursor/mcp.json"),
+    ("settings2.mcp.hint.json", "Other agents: add under mcpServers", "Другие агенты: добавьте в mcpServers"),
+    ("settings2.mcp.server", "Server command", "Команда сервера"),
+    ("settings2.mcp.setup", "Connect an agent", "Подключить агента"),
+    ("settings2.mcp.setup.desc", "Any MCP client works", "Подойдёт любой MCP-клиент"),
+    ("settings2.model.dwq.desc", "More accurate at the same memory and speed", "Точнее при той же памяти и скорости"),
+    ("settings2.model.gigaam.desc", "Best for Russian speech, no punctuation", "Лучше всех понимает русскую речь, без пунктуации"),
+    ("settings2.model.gigachat.desc", "By Sber, made for Russian; as fast as 2–3B models", "От Сбера, для русского; быстрая, как модели 2–3B"),
+    ("settings2.model.qwen2507.desc", "Updated Qwen3 4B — more accurate, same memory", "Обновлённый Qwen3 4B — точнее при той же памяти"),
+    ("settings2.model.qwen35.desc", "New generation — faster on long meetings", "Новое поколение — быстрее на длинных встречах"),
+    ("settings2.model.qwen35_9b.desc", "Most accurate of the new generation; slower", "Самая точная из нового поколения; медленнее"),
+    ("settings2.model.tinyasr.desc", "Fast offline English, Russian and Ukrainian", "Быстро и офлайн: английский, русский, украинский"),
+    ("settings2.notifications.desc", "When a recording starts and ends", "О начале и конце записи"),
+    ("settings2.notifyOnStart", "Recording reminder", "Напоминать о записи"),
+    ("settings2.notifyOnStart.desc", "A nudge to tell others you're recording", "Подсказка предупредить участников, что идёт запись"),
+    ("settings2.speechLanguage.desc", "Used by TinyASR", "Для модели TinyASR"),
+    ("settings2.systemAudio", "Computer audio", "Звук компьютера"),
+    ("settings2.systemDefault", "Default output", "Звук по умолчанию"),
+    ("settings2.tab.integrations", "Integrations", "Интеграции"),
+    ("settings2.tab.speech", "Speech", "Речь"),
+    ("settings2.template.desc", "Templates are .md files in a folder you can edit", "Шаблоны — файлы .md в папке, их можно править"),
+    ("toast.glmFellBack", "GLM unavailable — using the local model", "GLM недоступен — работает локальная модель"),
+    ("whatsnew2.close", "Close", "Закрыть"),
+    ("whatsnew2.cta", "Let's go", "Поехали"),
+    ("whatsnew2.stat.hours", "after hours of use", "после часов работы"),
+    ("whatsnew2.stat.idle", "memory at idle", "памяти в покое"),
+    ("whatsnew2.stat.switch", "to switch meetings", "переключение встреч"),
+    (
+        "whatsnew2.subtitle",
+        "Faster and lighter. Your meetings, templates and settings are all here.",
+        "Быстрее и легче. Встречи, шаблоны и настройки — на месте.",
+    ),
+    (
+        "whatsnew2.t.cloud.desc",
+        "Pick a provider and model. If the cloud fails, the local model takes over.",
+        "Выберите провайдера и модель. Облако недоступно — справится локальная.",
+    ),
+    ("whatsnew2.t.cloud.title", "DeepSeek and GLM", "DeepSeek и GLM"),
+    (
+        "whatsnew2.t.mcp.desc",
+        "Any AI agent can search your meetings — only if you turn it on.",
+        "Любой ИИ-агент может искать по вашим встречам — если вы включите.",
+    ),
+    ("whatsnew2.t.mcp.title", "MCP for AI agents", "MCP для ИИ-агентов"),
+    ("whatsnew2.t.models.desc", "{models} — summaries right on your Mac.", "{models} — саммари прямо на Mac."),
+    ("whatsnew2.t.models.title", "New local models", "Новые модели"),
+    ("whatsnew2.t.native.desc", "AppKit and Core Animation: redraws in 2–3 ms.", "AppKit и Core Animation: перерисовка за 2–3 мс."),
+    ("whatsnew2.t.native.title", "Native interface", "Нативный интерфейс"),
+    (
+        "whatsnew2.t.speakers.desc",
+        "Sound from your speakers no longer shows up a second time as “Me”.",
+        "Звук из динамиков больше не дублируется как «Я».",
+    ),
+    ("whatsnew2.t.speakers.title", "Cleaner “Me” and “Speaker”", "Точнее «Я» и «Собеседник»"),
+    (
+        "whatsnew2.t.speech.desc",
+        "TinyASR and GigaAM replace Whisper: far smaller and faster. Real download progress.",
+        "TinyASR и GigaAM вместо Whisper: в разы меньше и быстрее. Загрузка с честным прогрессом.",
+    ),
+    ("whatsnew2.t.speech.title", "Lighter speech models", "Лёгкие модели речи"),
+    ("whatsnew2.title", "Rewritten from scratch in Rust", "Переписан с нуля на Rust"),
+    ("whatsnew2.unit.mb", "MB", "МБ"),
+    ("whatsnew2.unit.ms", "ms", "мс"),
+];
+
 /// The string tables (`LocalizedStrings`).
 pub struct LocalizedStrings;
 
 impl LocalizedStrings {
-    /// The raw table of one language (`LocalizedStrings.en/ru/zh`), sorted by key.
+    /// The raw table of one language (`LocalizedStrings.en/ru`), sorted by key.
     pub fn table(language: AppLanguage) -> &'static [(&'static str, &'static str)] {
         match language {
             AppLanguage::En => strings::EN,
             AppLanguage::Ru => strings::RU,
-            AppLanguage::Zh => strings::ZH,
         }
     }
 
-    /// `table[language]?[key]`.
+    /// `table[language]?[key]`, then [`RUST_ONLY_STRINGS`].
     pub fn get(language: AppLanguage, key: &str) -> Option<&'static str> {
         let table = Self::table(language);
-        table.binary_search_by(|(k, _)| k.as_bytes().cmp(key.as_bytes())).ok().map(|i| table[i].1)
+        if let Ok(i) = table.binary_search_by(|(k, _)| k.as_bytes().cmp(key.as_bytes())) {
+            return Some(table[i].1);
+        }
+        let i = RUST_ONLY_STRINGS.binary_search_by(|(k, ..)| k.as_bytes().cmp(key.as_bytes())).ok()?;
+        let (_, en, ru) = RUST_ONLY_STRINGS[i];
+        Some(match language {
+            AppLanguage::En => en,
+            AppLanguage::Ru => ru,
+        })
     }
 
     /// `table[language]?[key] ?? table[.en]?[key] ?? key`.
@@ -215,20 +350,17 @@ mod tests {
     fn test_bcp47() {
         assert_eq!(AppLanguage::En.bcp47(), "en-US");
         assert_eq!(AppLanguage::Ru.bcp47(), "ru-RU");
-        assert_eq!(AppLanguage::Zh.bcp47(), "zh-CN");
     }
 
     #[test]
     fn test_native_name() {
         assert_eq!(AppLanguage::En.native_name(), "English");
         assert_eq!(AppLanguage::Ru.native_name(), "Русский");
-        assert_eq!(AppLanguage::Zh.native_name(), "简体中文");
     }
 
     #[test]
     fn test_flag() {
         assert_eq!(AppLanguage::Ru.flag(), "🇷🇺");
-        assert_eq!(AppLanguage::Zh.flag(), "🇨🇳");
         assert_eq!(AppLanguage::En.flag(), "🇬🇧");
     }
 
@@ -275,20 +407,25 @@ mod tests {
 
     #[test]
     fn test_table_parity_both_directions() {
-        let (en, ru, zh) = (keys(AppLanguage::En), keys(AppLanguage::Ru), keys(AppLanguage::Zh));
+        let (en, ru) = (keys(AppLanguage::En), keys(AppLanguage::Ru));
         assert_eq!(en, ru, "en↔ru key diff: {:?}", en.symmetric_difference(&ru).collect::<Vec<_>>());
-        assert_eq!(en, zh, "en↔zh key diff: {:?}", en.symmetric_difference(&zh).collect::<Vec<_>>());
     }
 
-    /// EmberTests.testLocalizationCompleteness.
+    /// Ember 2.0 ships English and Russian only.
+    #[test]
+    fn only_english_and_russian_are_offered() {
+        assert_eq!(AppLanguage::ALL_CASES, [AppLanguage::En, AppLanguage::Ru]);
+        assert_eq!(AppLanguage::from_raw("zh"), None);
+        let p = MemoryPrefs::new();
+        p.set_string(LocaleManager::STORAGE_KEY, "zh");
+        assert_eq!(AppLanguage::current_in(&p), AppLanguage::En);
+    }
+
+    /// EmberTests.testLocalizationCompleteness (en/ru only since 2.0).
     #[test]
     fn test_localization_completeness() {
-        let en = keys(AppLanguage::En);
-        for lang in [AppLanguage::Ru, AppLanguage::Zh] {
-            let other = keys(lang);
-            let missing: Vec<_> = en.difference(&other).collect();
-            assert!(missing.is_empty(), "Missing translations: {missing:?}");
-        }
+        let missing: Vec<_> = keys(AppLanguage::En).difference(&keys(AppLanguage::Ru)).copied().collect();
+        assert!(missing.is_empty(), "Missing translations: {missing:?}");
     }
 
     /// specs/01 §8: 252 keys per language.
@@ -306,16 +443,18 @@ mod tests {
         assert_eq!(m.language, AppLanguage::Ru);
         assert_eq!(p.string(LocaleManager::STORAGE_KEY).as_deref(), Some("ru"));
         // Stored value wins over the system language afterwards.
-        let m = LocaleManager::with_prefs(None, p.clone(), || Some("zh-Hans-CN".into()));
+        let m = LocaleManager::with_prefs(None, p.clone(), || Some("en-US".into()));
         assert_eq!(m.language, AppLanguage::Ru);
+        // A Chinese system language is English since 2.0 (zh is no longer offered).
         let p2 = Arc::new(MemoryPrefs::new());
-        assert_eq!(LocaleManager::with_prefs(None, p2.clone(), || Some("zh-Hans-CN".into())).language, AppLanguage::Zh);
+        assert_eq!(LocaleManager::with_prefs(None, p2.clone(), || Some("zh-Hans-CN".into())).language, AppLanguage::En);
+        assert_eq!(p2.string(LocaleManager::STORAGE_KEY).as_deref(), Some("en"));
         let p3 = Arc::new(MemoryPrefs::new());
         assert_eq!(LocaleManager::with_prefs(None, p3.clone(), || None).language, AppLanguage::En);
         assert_eq!(p3.string(LocaleManager::STORAGE_KEY).as_deref(), Some("en"));
         let mut m = LocaleManager::with_prefs(None, p3.clone(), || Some("de".into()));
-        m.set_language(AppLanguage::Zh);
-        assert_eq!(p3.string(LocaleManager::STORAGE_KEY).as_deref(), Some("zh"));
+        m.set_language(AppLanguage::Ru);
+        assert_eq!(p3.string(LocaleManager::STORAGE_KEY).as_deref(), Some("ru"));
     }
 
     #[test]
@@ -326,5 +465,20 @@ mod tests {
         assert_eq!(m.transcription_model_description(giga), expected);
         let tiny = crate::models::TranscriptionCatalog::spec("tinyasr-en-ru-uk").unwrap();
         assert_eq!(m.transcription_model_description(tiny), m.t("model.tinyasr.desc"));
+    }
+
+    #[test]
+    fn rust_only_strings_are_sorted_complete_and_never_shadow_generated_keys() {
+        let keys: Vec<&str> = RUST_ONLY_STRINGS.iter().map(|(k, ..)| *k).collect();
+        assert!(keys.windows(2).all(|w| w[0].as_bytes() < w[1].as_bytes()), "RUST_ONLY_STRINGS must be sorted, unique: {keys:?}");
+        for (k, en, ru) in RUST_ONLY_STRINGS {
+            assert!(!en.is_empty() && !ru.is_empty(), "{k}: every language needed");
+            for lang in AppLanguage::ALL_CASES {
+                let generated = LocalizedStrings::table(lang);
+                assert!(generated.binary_search_by(|(g, _)| g.as_bytes().cmp(k.as_bytes())).is_err(), "{k} shadows a generated key");
+            }
+            assert_eq!(LocalizedStrings::lookup(AppLanguage::Ru, k), *ru);
+            assert_eq!(LocalizedStrings::lookup(AppLanguage::En, k), *en);
+        }
     }
 }

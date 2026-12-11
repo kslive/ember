@@ -5,13 +5,14 @@ use ember_core::AppLanguage;
 
 pub struct ReleaseNotes;
 
+/// Section headings of every language that ever shipped. Ember 2.0 shows only en/ru, but a
+/// Chinese heading (1.x notes) still ends the preceding section instead of being absorbed.
 const ALL_MARKERS: [&str; 6] = ["🇬🇧", "English", "🇷🇺", "Русск", "🇨🇳", "中文"];
 
 fn markers(language: AppLanguage) -> [&'static str; 2] {
     match language {
         AppLanguage::En => ["🇬🇧", "English"],
         AppLanguage::Ru => ["🇷🇺", "Русск"],
-        AppLanguage::Zh => ["🇨🇳", "中文"],
     }
 }
 
@@ -98,13 +99,6 @@ SHA256: abc123";
         let s = ReleaseNotes::localized_section(BODY, AppLanguage::En);
         assert!(s.contains("narrative summaries"));
         assert!(!s.contains("НОВОЕ"));
-    }
-
-    #[test]
-    fn test_extracts_chinese_section() {
-        let s = ReleaseNotes::localized_section(BODY, AppLanguage::Zh);
-        assert!(s.contains("新功能"));
-        assert!(!s.contains("narrative"));
     }
 
     #[test]

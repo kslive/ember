@@ -62,6 +62,7 @@ impl Interaction {
     }
 }
 
+#[derive(Clone)]
 pub(crate) enum RKind {
     Group,
     Text { layout: Rc<TextLayout>, selectable: bool },
@@ -72,6 +73,7 @@ pub(crate) enum RKind {
     Scroll(Box<RScroll>),
 }
 
+#[derive(Clone)]
 pub(crate) struct RScroll {
     pub axis: Axis,
     pub shows_indicators: bool,
@@ -84,6 +86,7 @@ pub(crate) struct RScroll {
     pub lazy_ids: Vec<(u64, Rect)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct RNode {
     pub key: u64,
     /// Frame relative to the parent `RNode` (before `effect`).
@@ -102,6 +105,8 @@ pub(crate) struct RNode {
     pub z: f64,
     pub transition: Option<Transition>,
     pub anim: Option<Animation>,
+    /// `.matchedGeometryEffect`: (namespace, structural slot key). The node's `key` is the shared
+    /// id (one identity across positions); a slot change is a move between two views.
     pub matched: Option<(u64, u64)>,
     pub interaction: Option<Rc<Interaction>>,
     pub hit_testing: bool,
@@ -111,6 +116,13 @@ pub(crate) struct RNode {
     pub ax_hidden: bool,
     /// `.accessibility_label(..)`: label of the element(s) this node produces.
     pub ax_label: Option<Rc<str>>,
+    /// Root only: animations for nodes removed this frame by an `.animation(_:value:)` whose value
+    /// changed while its content became empty (AppShell dialogs, toast) — `(node key, animation)`.
+    /// A removed node otherwise takes its parent's animation, which sits outside the modifier.
+    pub removal_anims: Option<Rc<Vec<(u64, Animation)>>>,
+    /// Part of `frame.origin` contributed by enclosing `.offset` modifiers (a render effect in
+    /// SwiftUI: it animates even under repeating animations, unlike layout moves).
+    pub offset: Point,
     pub children: Vec<RNode>,
 }
 
@@ -138,6 +150,8 @@ impl RNode {
             lazy_rows: false,
             ax_hidden: false,
             ax_label: None,
+            removal_anims: None,
+            offset: Point::ZERO,
             children: Vec::new(),
         }
     }

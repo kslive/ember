@@ -1,7 +1,8 @@
 //! `Logic/AppLogic.swift` + `Logic/Diarization.swift`: search, list navigation, live/final
 //! transcript merging (echo dedup), summary title extraction and sanitizing, speaker labels.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use crate::localization::AppLanguage;
 use crate::models::{Meeting, TranscriptSegment, TranscriptSource};
@@ -109,7 +110,8 @@ impl LiveMerge {
 
 // MARK: - TranscriptMerge
 
-/// Tunables of [`TranscriptMerge::merge_with`] (Swift default arguments).
+/// Tunables of [`TranscriptMerge::merge_with`]: the Swift default arguments plus the Rust-only
+/// spanning-bleed and sentence-trim tiers (PLAN.md §10). A threshold above 1 disables its tier.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MergeParams {
     pub window: f64,
@@ -119,6 +121,13 @@ pub struct MergeParams {
     pub bleed_threshold: f64,
     pub bleed_min_content: usize,
     pub nest_slack: f64,
+    /// Spanning tier: share of the mic's ordered content words found in the system chain.
+    pub span_threshold: f64,
+    /// Spanning tier: longest silence between chained system segments (seconds).
+    pub span_gap: f64,
+    /// Sentence-trim tier: share of one mic sentence's ordered content words found in the
+    /// overlapping system text (sentences need ≥ `bleed_min_content` content words).
+    pub trim_threshold: f64,
 }
 
 impl Default for MergeParams {
@@ -131,9 +140,24 @@ impl Default for MergeParams {
             bleed_threshold: 0.65,
             bleed_min_content: 5,
             nest_slack: 1.5,
+            span_threshold: 0.7,
+            span_gap: 1.5,
+            trim_threshold: 0.65,
         }
     }
 }
+
+/// Spanning tier echo guard: at most one surplus repeat of a system word per this many mic
+/// content words. Bleed reproduces the system audio once; a mic segment that says the other
+/// side's words MORE often than the system did ("давай хорошего дня … давай хорошего дня")
+/// carries the user's own repetition. Real-meeting ASR variance stays below 1 in 15.
+const SPAN_ECHO_WORDS_PER_REPEAT: usize = 15;
+
+/// Spanning tier: below this many content words the chain must contain ALL of them in order.
+/// One unmatched word is then ≥ 1/7 of the segment, and in the real-meeting review such words
+/// sat in the silences between the chained system segments — a possible user interjection
+/// («секунду», «ща подожди») rather than ASR variance.
+const SPAN_FULL_MATCH_BELOW: usize = 8;
 
 pub struct TranscriptMerge;
 
@@ -147,22 +171,52 @@ fn by_start(v: &mut [TranscriptSegment]) {
     ss::sort_by_less(v, |a, b| a.start_seconds < b.start_seconds);
 }
 
+/// A kept system segment, pre-tokenized for [`TranscriptMerge::merge_with`].
+struct SysInfo {
+    start: f64,
+    end: f64,
+    tokens: HashSet<String>,
+    content: Vec<String>,
+}
+
+/// `sys` (sorted by start) entries whose interval touches `lo..=hi`.
+fn overlapping(sys: &[SysInfo], lo: f64, hi: f64) -> impl Iterator<Item = &SysInfo> {
+    sys.iter().take_while(move |info| info.start <= hi).filter(move |info| info.end >= lo)
+}
+
+/// Outcome of the sentence-trim tier for one mic segment.
+enum Trim {
+    Keep,
+    Drop,
+    Trimmed(TranscriptSegment),
+}
+
 impl TranscriptMerge {
     /// Merges the separately-transcribed mic and system passes into one timeline, dropping
     /// near-duplicates caused by acoustic bleed. SYSTEM WINS; dedup is one-directional (a mic
     /// candidate against kept system segments). Strict tier (near in time, Jaccard/containment)
     /// and bleed tier (mic nested inside system, ordered content-word LCS). AppLogic.swift:82-129.
+    ///
+    /// Rust-only tiers for mic candidates that survive the Swift ones (PLAN.md §10). The two
+    /// passes cut segments at different places, so bleed often straddles system segments:
+    ///
+    /// SPANNING: the system segments overlapping the mic interval (± `nest_slack`) form one
+    /// chain (silences ≤ `span_gap`) of ≥ 2 segments that nests the mic interval (±
+    /// `nest_slack`), ≥ `span_threshold` of the mic's ordered content words reappear in the
+    /// chain's content words in order (LCS), and the mic does not repeat the chain's words
+    /// more often than the chain says them (echo guard) → drop.
+    ///
+    /// SENTENCE TRIM: a multi-sentence mic segment that is bleed in part (the other side's
+    /// sentence, then the user's reply) loses each sentence with ≥ `bleed_min_content` content
+    /// words of which ≥ `trim_threshold` reappear in order in the overlapping system text. Each
+    /// system word is consumed once, in order, so a user repeating the other side keeps the
+    /// repeat. The bounds shrink by the removed leading/trailing share of characters; a segment
+    /// whose sentences are all bleed drops.
     pub fn merge(mic: &[TranscriptSegment], system: &[TranscriptSegment]) -> Vec<TranscriptSegment> {
         Self::merge_with(mic, system, MergeParams::default())
     }
 
     pub fn merge_with(mic: &[TranscriptSegment], system: &[TranscriptSegment], p: MergeParams) -> Vec<TranscriptSegment> {
-        struct SysInfo {
-            start: f64,
-            end: f64,
-            tokens: HashSet<String>,
-            content: Vec<String>,
-        }
         let mut kept = system.to_vec();
         by_start(&mut kept);
         let sys_info: Vec<SysInfo> = kept
@@ -205,12 +259,119 @@ impl TranscriptMerge {
                     break;
                 }
             }
-            if !is_dup {
-                kept.push(seg);
+            if is_dup || Self::spans_system_bleed(seg.start_seconds, end, &content, &sys_info, &p) {
+                continue;
+            }
+            match Self::trim_bleed_sentences(&seg, end, &sys_info, &p) {
+                Trim::Keep => kept.push(seg),
+                Trim::Drop => {}
+                Trim::Trimmed(trimmed) => kept.push(trimmed),
             }
         }
         by_start(&mut kept);
         kept
+    }
+
+    /// Spanning tier of [`Self::merge_with`]. Only chains of ≥ 2 system segments count — a
+    /// single one is exactly the Swift bleed tier.
+    fn spans_system_bleed(start: f64, end: f64, content: &[String], sys: &[SysInfo], p: &MergeParams) -> bool {
+        if content.len() < p.bleed_min_content {
+            return false;
+        }
+        let mut chain: Option<(f64, f64)> = None;
+        let mut parts = 0usize;
+        let mut joined: Vec<&str> = Vec::new();
+        for info in overlapping(sys, start - p.nest_slack, end + p.nest_slack) {
+            chain = Some(match chain {
+                None => (info.start, info.end),
+                // A hole in the other side's speech under the mic interval: the mic may have
+                // heard the user there — not provably bleed.
+                Some((_, chain_end)) if info.start > chain_end + p.span_gap => return false,
+                Some((chain_start, chain_end)) => (chain_start, chain_end.max(info.end)),
+            });
+            parts += 1;
+            joined.extend(info.content.iter().map(String::as_str));
+        }
+        let Some((chain_start, chain_end)) = chain else { return false };
+        if parts < 2 || start < chain_start - p.nest_slack || end > chain_end + p.nest_slack {
+            return false;
+        }
+        let mic: Vec<&str> = content.iter().map(String::as_str).collect();
+        let matched = Self::lcs_length(&mic, &joined);
+        if (matched as f64) < p.span_threshold * mic.len() as f64 || (mic.len() < SPAN_FULL_MATCH_BELOW && matched < mic.len()) {
+            return false;
+        }
+        let mut budget: HashMap<&str, usize> = HashMap::new();
+        for word in &joined {
+            *budget.entry(word).or_default() += 1;
+        }
+        let echo = mic
+            .iter()
+            .filter(|word| match budget.get_mut(*word) {
+                Some(0) => true,
+                Some(left) => {
+                    *left -= 1;
+                    false
+                }
+                None => false,
+            })
+            .count();
+        echo * SPAN_ECHO_WORDS_PER_REPEAT <= mic.len()
+    }
+
+    /// Sentence-trim tier of [`Self::merge_with`].
+    fn trim_bleed_sentences(seg: &TranscriptSegment, end: f64, sys: &[SysInfo], p: &MergeParams) -> Trim {
+        let sentences = sentence_ranges(&seg.text);
+        if sentences.len() < 2 {
+            return Trim::Keep;
+        }
+        let chain: Vec<&str> = overlapping(sys, seg.start_seconds - p.nest_slack, end + p.nest_slack)
+            .flat_map(|info| info.content.iter().map(String::as_str))
+            .collect();
+        if chain.is_empty() {
+            return Trim::Keep;
+        }
+        let mut consumed = 0usize;
+        let mut bleed = vec![false; sentences.len()];
+        for (i, range) in sentences.iter().enumerate() {
+            let content = Self::content_tokens(&Self::tokenize_ordered(&seg.text[range.clone()]));
+            if content.len() < p.bleed_min_content {
+                continue;
+            }
+            let words: Vec<&str> = content.iter().map(String::as_str).collect();
+            let row = lcs_last_row(&words, &chain[consumed..]);
+            let best = row[row.len() - 1];
+            if best as f64 >= p.trim_threshold * words.len() as f64 {
+                bleed[i] = true;
+                // Consume the system words up to the earliest point the match completes.
+                consumed += row.iter().position(|&v| v == best).unwrap_or(0);
+            }
+        }
+        let (Some(first), Some(last)) = (bleed.iter().position(|b| !b), bleed.iter().rposition(|b| !b)) else {
+            return Trim::Drop;
+        };
+        if bleed.iter().all(|b| !b) {
+            return Trim::Keep;
+        }
+        let text = sentences
+            .iter()
+            .zip(&bleed)
+            .filter(|(_, b)| !**b)
+            .map(|(r, _)| seg.text[r.clone()].trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let total = seg.text.chars().count().max(1) as f64;
+        // Offsets of the kept text itself, without the whitespace around it.
+        let kept_from = seg.text.len() - seg.text[sentences[first].start..].trim_start().len();
+        let kept_to = seg.text[..sentences[last].end].trim_end().len();
+        let lead = seg.text[..kept_from].chars().count() as f64 / total;
+        let trail = seg.text[kept_to..].chars().count() as f64 / total;
+        let span = end - seg.start_seconds;
+        let mut trimmed = seg.clone();
+        trimmed.text = text;
+        trimmed.start_seconds = seg.start_seconds + span * lead;
+        trimmed.end_seconds = end - span * trail;
+        Trim::Trimmed(trimmed)
     }
 
     /// Lowercased alphanumeric word set.
@@ -218,75 +379,26 @@ impl TranscriptMerge {
         Self::tokenize_ordered(s).into_iter().collect()
     }
 
-    /// Ordered lowercased alphanumeric words, duplicates preserved; CJK runs split into
-    /// overlapping character bigrams. Tokens are NFC (Swift string equality is canonical
-    /// equivalence). AppLogic.swift:143-170.
+    /// Ordered lowercased alphanumeric words, duplicates preserved. Tokens are NFC (Swift string
+    /// equality is canonical equivalence). AppLogic.swift:143-170, minus 1.7.1's CJK character
+    /// bigrams: only Whisper produced Chinese transcripts, and the 2.0 engines (TinyASR en/ru/uk,
+    /// GigaAM ru) never emit CJK.
     pub fn tokenize_ordered(s: &str) -> Vec<String> {
-        fn flush(current: &mut String, is_cjk: bool, words: &mut Vec<String>) {
-            if current.is_empty() {
-                return;
-            }
-            if is_cjk {
-                let chars: Vec<&str> = unicode_segmentation::UnicodeSegmentation::graphemes(current.as_str(), true).collect();
-                if chars.len() == 1 {
-                    words.push(nfc(chars[0]).into_owned());
-                } else {
-                    for i in 0..chars.len() - 1 {
-                        words.push(nfc(&format!("{}{}", chars[i], chars[i + 1])).into_owned());
-                    }
-                }
-            } else {
-                words.push(nfc(current).into_owned());
-            }
-            current.clear();
-        }
-        let mut current = String::new();
-        let mut current_is_cjk = false;
-        let mut words = Vec::new();
-        for scalar in ss::lowercased(s).chars() {
-            if ss::is_alphanumeric(scalar) {
-                let cjk = is_cjk(scalar);
-                if cjk != current_is_cjk {
-                    flush(&mut current, current_is_cjk, &mut words);
-                    current_is_cjk = cjk;
-                }
-                current.push(scalar);
-            } else {
-                flush(&mut current, current_is_cjk, &mut words);
-            }
-        }
-        flush(&mut current, current_is_cjk, &mut words);
-        words
+        let lowered = ss::lowercased(s);
+        lowered.split(|c: char| !ss::is_alphanumeric(c)).filter(|w| !w.is_empty()).map(|w| nfc(w).into_owned()).collect()
     }
 
-    /// Content words for the bleed tier: ≥ 3 characters, stoplist removed; CJK bigrams always count.
+    /// Content words for the bleed tier: ≥ 3 characters, stoplist removed.
     pub fn content_tokens(ordered: &[String]) -> Vec<String> {
-        ordered
-            .iter()
-            .filter(|token| {
-                if BLEED_STOPLIST.contains(&token.as_str()) {
-                    return false;
-                }
-                ss::count(token) >= 3 || (!token.is_empty() && token.chars().all(is_cjk))
-            })
-            .cloned()
-            .collect()
+        ordered.iter().filter(|token| !BLEED_STOPLIST.contains(&token.as_str()) && ss::count(token) >= 3).cloned().collect()
     }
 
     /// Longest common subsequence length over word arrays (two-row DP).
-    pub fn lcs_length(a: &[String], b: &[String]) -> usize {
+    pub fn lcs_length<T: PartialEq>(a: &[T], b: &[T]) -> usize {
         if a.is_empty() || b.is_empty() {
             return 0;
         }
-        let mut prev = vec![0usize; b.len() + 1];
-        let mut cur = prev.clone();
-        for x in a {
-            for (j, y) in b.iter().enumerate() {
-                cur[j + 1] = if x == y { prev[j] + 1 } else { prev[j + 1].max(cur[j]) };
-            }
-            std::mem::swap(&mut prev, &mut cur);
-        }
-        prev[b.len()]
+        lcs_last_row(a, b)[b.len()]
     }
 
     /// Share of the SMALLER set's words present in the larger one (1.0 = full subset).
@@ -308,28 +420,72 @@ impl TranscriptMerge {
     }
 }
 
-fn is_cjk(c: char) -> bool {
-    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF)
+/// Final DP row of the LCS of `a` against `b`: entry `j` = LCS of `a` with `b[..j]`.
+fn lcs_last_row<T: PartialEq>(a: &[T], b: &[T]) -> Vec<usize> {
+    let mut prev = vec![0usize; b.len() + 1];
+    let mut cur = prev.clone();
+    for x in a {
+        for (j, y) in b.iter().enumerate() {
+            cur[j + 1] = if x == y { prev[j] + 1 } else { prev[j + 1].max(cur[j]) };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev
+}
+
+/// Byte ranges of `text`'s sentences, together covering all of it. A sentence ends after a
+/// run of `.`/`!`/`?`/`…` (plus closing quotes/brackets) followed by whitespace or the end, so
+/// "2.28" and "iDroid.run" stay whole.
+fn sentence_ranges(text: &str) -> Vec<Range<usize>> {
+    fn terminator(c: char) -> bool {
+        matches!(c, '.' | '!' | '?' | '…')
+    }
+    let mut out = Vec::new();
+    let mut begin = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if !terminator(c) {
+            continue;
+        }
+        let mut stop = i + c.len_utf8();
+        while let Some(&(j, d)) = chars.peek() {
+            if !(terminator(d) || matches!(d, '»' | '"' | '”' | '’' | '\'' | ')')) {
+                break;
+            }
+            stop = j + d.len_utf8();
+            chars.next();
+        }
+        if chars.peek().is_none_or(|&(_, d)| d.is_whitespace()) {
+            out.push(begin..stop);
+            begin = stop;
+        }
+    }
+    if !text[begin..].trim().is_empty() {
+        out.push(begin..text.len());
+    } else if let Some(last) = out.last_mut() {
+        last.end = text.len();
+    }
+    out
 }
 
 // MARK: - SummaryMarkdown
 
 pub struct SummaryMarkdown;
 
-/// Generic titles the model falls back to when it can't find a real topic. AppLogic.swift:243-251.
-const GENERIC_TITLES: [&str; 43] = [
+/// Generic titles the model falls back to when it can't find a real topic. AppLogic.swift:243-251
+/// (1.7.1's zh entries dropped with the language).
+const GENERIC_TITLES: [&str; 33] = [
     "анализ встречи", "встреча", "совещание", "созвон", "обсуждение", "планёрка", "планерка",
     "новая запись", "запись", "заметка", "встреча прошла успешно", "успешная встреча", "успешно",
     "текущее состояние", "итог встречи", "итоги встречи",
     "meeting", "discussion", "sync", "standup", "stand-up", "catch-up", "catch up", "weekly",
     "call", "notes", "new recording", "recording", "successful meeting", "meeting went well",
     "the meeting went well", "current status", "meeting summary",
-    "会议", "讨论", "同步会", "站会", "例会", "新录音", "会议顺利", "成功的会议", "当前状态", "会议纪要",
 ];
 
 /// Filler stems: a title containing any of these is boilerplate. AppLogic.swift:254-255.
-const FILLER_STEMS: [&str; 9] =
-    ["прошла успешно", "прошло успешно", "успешн", "went well", "successful", "текущее состояни", "current status", "顺利", "成功"];
+const FILLER_STEMS: [&str; 7] =
+    ["прошла успешно", "прошло успешно", "успешн", "went well", "successful", "текущее состояни", "current status"];
 
 impl SummaryMarkdown {
     /// The AI-generated meeting name = first `# ` heading of the summary markdown.

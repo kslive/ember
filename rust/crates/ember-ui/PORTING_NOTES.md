@@ -102,11 +102,30 @@ dampingFraction) / repeatForever; never `.default`.
 * The reconciler touches a layer only when its input changed: unchanged shape content (same
   description, appearance, hoisted clip), frames, sublayer lists and clip masks are skipped — each
   CALayer set dirties the layer for the commit. Path identity is a bit-exact hash, not `Debug` text.
-* `.animation(a, value)` keeps its previous value per modifier level (node key + chain depth), like
-  SwiftUI's per-modifier storage: chained `.animation(_, x).animation(_, y)` on one view (the shell:
-  language + toast) must not share a slot — a shared slot made each modifier see the other's value
-  as changed, so every render (live resize included) animated the whole shell with the toast spring.
+* `.animation(a, value)` keeps its previous value per modifier level (node key + the modifier's rank
+  counted from the OUTSIDE of the chain), like SwiftUI's per-modifier storage: chained
+  `.animation(_, x).animation(_, y)` on one view (the shell: language + toast) must not share a slot,
+  and the slot must not depend on the wrapped content (AppShell dialogs swap EmptyView ↔ a dialog:
+  counting the content's depth moved the slot and the first change never animated). The top-level
+  nodes a slot produced are remembered; when a value change drops one, the root `RNode`'s
+  `removal_anims` gives its removal the modifier's animation (its parent sits outside the modifier).
   Test: `layout::tests::chained_animation_modifiers_track_values_separately`.
+* macOS `PlainButtonStyle`: the label draws at opacity 0.75 while pressed, switched instantly.
+* Conditional content identity: SwiftUI gives each `if`/`else` / `switch` branch its own identity
+  (`_ConditionalContent`), so changing branch removes the old views and inserts the new ones (default
+  `.opacity` transitions under an animation) — nothing morphs across branches. Positional identity
+  alone made a Settings tab switch reuse the card layers at each index (titles cross-faded in place,
+  heights morphed). Mark branches with `.branch(tag)` (identity only, no wrapper node, unlike `.id`):
+  Settings tab content, shell routes, model card right control. An `if` without `else` is an
+  `Option<View>`: `None` keeps its identity slot (EmptyView), so following siblings keep their identity.
+  Test: `layout::tests::branches_have_distinct_identities`.
+* Empty view lists: SwiftUI applies modifiers per list element, so modifiers on an `if` without `else`
+  that is false (`.frame`, `.padding`, `.animation`, `.onAppear`) produce nothing. `View::is_empty` is
+  true for `EmptyView`, any modified one and all-empty `Group`/`ForEach`; stacks skip such children (no
+  slot, no spacing) and their `.animation(_:value:)` never animates the branch's insertion/removal in a
+  stack (the list changes in the parent's transaction) — as `.overlay {}` content it does (AppShell
+  dialogs). Probed in SwiftUI (T27 `prim_conditional`); test:
+  `render_identity::conditional_in_stack_reserves_nothing_and_never_animates`.
 * `LazyVStack` inside a `ScrollView` is lazy at layout time (SwiftUI): only rows within the visible
   rect ± one viewport are built (`RNode`s, lifecycle, layers) and measured for the render; the
   others keep their last measured extent in a per-host row-size cache (by row identity; across
@@ -118,9 +137,16 @@ dampingFraction) / repeatForever; never `.default`.
 
 ## Deviations / open items
 
-* `.matchedGeometryEffect` is implemented as a shared layer identity (frame animated between the two
-  positions); SwiftUI also interpolates the size of non-matched siblings — identical for Ember's two
-  uses (tab/segment indicator).
+* `.matchedGeometryEffect` is implemented as a shared layer identity — the effect's content is keyed
+  off the shared id too, so the element (origin and size) animates between the two positions, from
+  explicit old geometry when it changes parent. A move to another view is SwiftUI's fade pair: a
+  copy of the source (mounted from its last render tree) stays at the source's z-order fading out,
+  the element fades in at the destination, both on the same frame animation, so labels it passes
+  stay visible, dimmed. SwiftUI also interpolates the size of non-matched siblings — identical for
+  Ember's two uses (tab/segment indicator).
+* Content layers animate towards the new content rect (capsule/rounded-rect fills grow with their
+  frame), stroke widths animate, and text cross-fades under a spring follow a bezier fitted to the
+  spring up to 99.9 % (`Animation::fade_timing`); CATransition can't take a spring.
 * Native views inside a scale transition do not scale (AppKit views cannot be transformed); they fade
   with their container. Affects only the rename dialog text field during its 0.18 s appear.
 

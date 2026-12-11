@@ -209,6 +209,7 @@ LazyVStack::new(children) .alignment(HAlign) .spacing(f64)         // takes the 
 Spacer::new() / Spacer::min_length(f64)
 Divider::new()
 Group::new(children)     ForEach::new(iter, |item| id_hash, |item| view)
+ForEach::lazy(Rc<[T]>, |&item| id, |&item| view)   // rows built on demand: in a LazyVStack only those near the visible window (long lists)
 EmptyView::new()         Color (as a view fills the proposal)
 Text::new(s) / Text::verbatim(s) / Text::markdown_inline(s) / Text::spans(vec![TextSpan..])
     + text-local modifiers: .font .foreground .tracking .kerning .bold .italic .underline .strikethrough .baseline_offset
@@ -417,7 +418,7 @@ pinned_origin(pin, size)  clamp_to_visible(rect, vis)  clamped(rect, pin)  defau
 animated_size(from, to, &Animation, t) -> (NSSize, done)
 
 // ember_ui::appkit::status_item
-StatusItem::new()  .set_symbol(name, accessibility)  .set_menu(|| Vec<MenuItem>)  .set_visible(b)  .rebuild_now()  .ns_status_item()
+StatusItem::new()  .set_symbol(name, accessibility)  .set_menu(|| Vec<MenuItem>)  .remove_from_menu_bar() /* persists nothing, unlike isVisible */  .rebuild_now()  .ns_status_item()
 
 // ember_ui::appkit::popover  (used by `.popover(..)` in host.rs)
 present_popover(anchor: &NSView, rect: Rect /* anchor coords */, edge: Edge, content: Retained<NSView>, size: Size, on_close: Rc<dyn Fn()>)

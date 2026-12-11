@@ -1,6 +1,6 @@
 [package]
 name = "ember-asr"
-description = "Speech recognition: Whisper over CoreML (WhisperKit 0.14.1 port), GigaAM (sherpa-onnx), TinyASR subprocess, downloads."
+description = "Speech recognition: TinyASR subprocess and GigaAM (sherpa-onnx), model downloads, live and final passes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,10 +28,3 @@ sha2 = "0.10"
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 unicode-segmentation = "1"
 
-# --- whisper deps (owner: Whisper) ---
-objc2-core-ml = { workspace = true }
-objc2-core-video = "0.3"
-objc2-core-foundation = { workspace = true }
-half = "=2.7.1"
-tokenizers = { version = "=0.23.2", default-features = false, features = ["onig"] }
-rand = "0.9"

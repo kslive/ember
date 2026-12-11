@@ -116,7 +116,7 @@ fn main() {
             templates: Vec::new(),
             editor: ed.clone(),
             meeting: meeting(&id),
-            segments: segs,
+            segments: segs.into(),
             summary: Some(MeetingSummary { markdown: md.clone(), ..Default::default() }),
             is_processing: false,
             progress: None,

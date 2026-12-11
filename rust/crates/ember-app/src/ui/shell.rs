@@ -119,11 +119,20 @@ pub fn app_shell(ctx: &ShellCtx) -> View {
                 .padding_edges(Edges::BOTTOM, 28.0)
                 .transition(Transition::move_edge(Edge::Bottom).combined(Transition::opacity()))
         });
-        let whats_new = ctx.updater.whats_new_text(lang).map(|(version, md)| {
+        let whats_new = if ctx.updater.showcase_shown() {
             let up = ctx.updater.clone();
-            super::whats_new::whats_new_overlay(&version, &md, move || up.dismiss_whats_new())
-                .transition(Transition::opacity().combined(Transition::scale(0.97)))
-        });
+            let close = move || with_animation(Animation::ease_in_out(0.25), || up.dismiss_whats_new());
+            Some(
+                super::whats_new_showcase::whats_new_showcase(lang, !ember_platform::workspace::reduce_motion(), close)
+                    .transition(Transition::opacity()),
+            )
+        } else {
+            ctx.updater.whats_new_text(lang).map(|(version, md)| {
+                let up = ctx.updater.clone();
+                super::whats_new::whats_new_overlay(&version, &md, move || up.dismiss_whats_new())
+                    .transition(Transition::opacity().combined(Transition::scale(0.97)))
+            })
+        };
 
         let (m_on, m_off) = (monitor.clone(), monitor.clone());
         let km = model.clone();
@@ -239,9 +248,25 @@ fn dialogs(ctx: &ShellCtx) -> View {
     }
 }
 
+/// `switch model.route` + `if isRecordingActive` (AppShell.swift:150-170): every case is its own
+/// branch identity (SwiftUI `_ConditionalContent`), so a route change swaps screens instead of
+/// morphing one screen's layers into the other's.
 fn main_content(ctx: &ShellCtx) -> View {
     let model = &ctx.model;
-    match model.route.get() {
+    let route = model.route.get();
+    let branch = match route {
+        AppRoute::Home if model.is_recording_active() => 0u8,
+        AppRoute::Home => 1,
+        AppRoute::Meetings if model.selected_meeting_id.get().and_then(|id| model.meeting(&id)).is_some() => 2,
+        AppRoute::Meetings => 3,
+        AppRoute::Settings => 4,
+    };
+    route_content(ctx, route).branch(branch)
+}
+
+fn route_content(ctx: &ShellCtx, route: AppRoute) -> View {
+    let model = &ctx.model;
+    match route {
         AppRoute::Home => {
             if model.is_recording_active() {
                 let props = RecordingProps {

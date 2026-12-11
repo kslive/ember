@@ -1,9 +1,10 @@
 //! `Settings/SettingsStore.swift` (non-secret parts) + the catalogue of every `ember.*`
-//! UserDefaults key (specs/08 §3). The DeepSeek key itself lives in `ember-store`
-//! (`SecretStore`); this module exports the account name and the model key it must clear.
+//! UserDefaults key (specs/08 §3). Cloud API keys live in `ember-store` (`SecretStore`,
+//! accounts from [`CloudProvider::account`]); this module holds their model / region / engine.
 
 use std::sync::Arc;
 
+use crate::cloud::{CloudProvider, CloudRegion, SummaryEngine};
 use crate::localization::{AppLanguage, LocaleManager};
 use crate::models::{SummaryCatalog, TranscriptionCatalog};
 use crate::prefs::{self, PrefsBackend};
@@ -42,6 +43,12 @@ pub mod keys {
     pub const SUMMARY_TEMPLATE: &str = "ember.summaryTemplate";
     pub const CALENDAR_TITLES: &str = "ember.calendarTitles";
     pub const DEEPSEEK_MODEL: &str = "ember.deepseekModel";
+    /// Ember 2.0 (cloud providers, see `cloud.rs`): `local` | `deepseek` | `glm`; absent on 1.x.
+    pub const SUMMARY_ENGINE: &str = "ember.summaryEngine";
+    /// Ember 2.0: chosen GLM model id (String, "" = auto).
+    pub const GLM_MODEL: &str = "ember.glmModel";
+    /// Ember 2.0: GLM key region — `cn` = open.bigmodel.cn, absent/"" = api.z.ai.
+    pub const GLM_REGION: &str = "ember.glmRegion";
     pub const LIVE_OVERLAY: &str = "ember.liveOverlay";
     pub const LIVE_OVERLAY_MODEL: &str = "ember.liveOverlayModel";
     pub const LIVE_OVERLAY_LOCAL_MODEL: &str = "ember.liveOverlayLocalModel";
@@ -59,6 +66,9 @@ pub mod keys {
     pub const UPDATE_PENDING_PATH: &str = "ember.update.pending.path";
     pub const UPDATE_LAST_ANNOUNCED: &str = "ember.update.lastAnnounced";
     pub const UPDATE_NOTIFIED: &str = "ember.update.notified";
+    /// Ember 2.0: opt-in read access of AI agents to meetings through the bundled `ember-mcp`
+    /// helper (Bool, default false). The helper re-reads it on every tool call.
+    pub const AGENT_ACCESS: &str = "ember.agentAccess";
 }
 
 /// TinyASR recognition language (`TinyASRLanguage`, persisted raw value).
@@ -89,11 +99,10 @@ impl TinyASRLanguage {
         Self::ALL_CASES.into_iter().find(|l| l.raw_value() == raw)
     }
 
-    /// `interface` → en/ru UI code (zh → `None` = auto); `auto` → `None`; explicit → itself.
+    /// `interface` → the UI language code (en/ru); `auto` → `None`; explicit → itself.
     pub fn language_code(self, interface_language: AppLanguage) -> Option<&'static str> {
         match self {
-            TinyASRLanguage::Interface => matches!(interface_language, AppLanguage::En | AppLanguage::Ru)
-                .then(|| interface_language.raw_value()),
+            TinyASRLanguage::Interface => Some(interface_language.raw_value()),
             TinyASRLanguage::Auto => None,
             TinyASRLanguage::En | TinyASRLanguage::Ru | TinyASRLanguage::Uk => Some(self.raw_value()),
         }
@@ -116,9 +125,13 @@ pub enum SettingsField {
     DeferredProcessing,
     SummaryTemplateId,
     DeepseekModel,
+    SummaryEngine,
+    GlmModel,
+    GlmRegion,
     LiveOverlay,
     LiveOverlayModel,
     LiveOverlayLocalModel,
+    AgentAccess,
 }
 
 type Observer = Box<dyn Fn(SettingsField)>;
@@ -140,9 +153,13 @@ pub struct SettingsStore {
     deferred_processing: bool,
     summary_template_id: String,
     deepseek_model: String,
+    summary_engine: String,
+    glm_model: String,
+    glm_region: String,
     live_overlay: bool,
     live_overlay_model: String,
     live_overlay_local_model: String,
+    agent_access: bool,
     observers: Vec<Observer>,
 }
 
@@ -186,12 +203,13 @@ impl SettingsStore {
     pub const SUMMARY_TEMPLATE_KEY: &'static str = keys::SUMMARY_TEMPLATE;
     pub const CALENDAR_TITLES_KEY: &'static str = keys::CALENDAR_TITLES;
     pub const DEEPSEEK_MODEL_KEY: &'static str = keys::DEEPSEEK_MODEL;
+    pub const SUMMARY_ENGINE_KEY: &'static str = keys::SUMMARY_ENGINE;
+    pub const GLM_MODEL_KEY: &'static str = keys::GLM_MODEL;
+    pub const GLM_REGION_KEY: &'static str = keys::GLM_REGION;
     pub const LIVE_OVERLAY_KEY: &'static str = keys::LIVE_OVERLAY;
     pub const LIVE_OVERLAY_MODEL_KEY: &'static str = keys::LIVE_OVERLAY_MODEL;
     pub const LIVE_OVERLAY_LOCAL_MODEL_KEY: &'static str = keys::LIVE_OVERLAY_LOCAL_MODEL;
-    /// SecretStore account of the DeepSeek API key (the key functions live in `ember-store`;
-    /// deleting the key must also remove [`Self::DEEPSEEK_MODEL_KEY`]).
-    pub const DEEPSEEK_ACCOUNT: &'static str = "deepseek-api-key";
+    pub const AGENT_ACCESS_KEY: &'static str = keys::AGENT_ACCESS;
 
     /// `SettingsStore.init()` on `UserDefaults.standard`.
     pub fn new() -> SettingsStore {
@@ -203,7 +221,7 @@ impl SettingsStore {
         let s = |k: &str| p.string(k);
         let b = |k: &str, d: bool| p.bool(k).unwrap_or(d);
         SettingsStore {
-            summary_model_id: s(Self::SUMMARY_KEY).unwrap_or_else(|| SummaryCatalog::DEFAULT_ID.into()),
+            summary_model_id: s(Self::SUMMARY_KEY).unwrap_or_else(|| Self::default_summary_model_id(&*p).into()),
             whisper_model_id: s(Self::WHISPER_KEY).unwrap_or_else(|| TranscriptionCatalog::DEFAULT_ID.into()),
             tiny_asr_language: stored_tiny_asr_language(&*p),
             auto_summary: b(Self::AUTO_SUMMARY_KEY, true),
@@ -216,9 +234,13 @@ impl SettingsStore {
             summary_template_id: s(Self::SUMMARY_TEMPLATE_KEY).unwrap_or_else(|| SummaryTemplates::STANDARD_ID.into()),
             calendar_titles_enabled: b(Self::CALENDAR_TITLES_KEY, false),
             deepseek_model: s(Self::DEEPSEEK_MODEL_KEY).unwrap_or_default(),
+            summary_engine: s(Self::SUMMARY_ENGINE_KEY).unwrap_or_default(),
+            glm_model: s(Self::GLM_MODEL_KEY).unwrap_or_default(),
+            glm_region: s(Self::GLM_REGION_KEY).unwrap_or_default(),
             live_overlay: b(Self::LIVE_OVERLAY_KEY, false),
             live_overlay_model: s(Self::LIVE_OVERLAY_MODEL_KEY).unwrap_or_else(|| "auto".into()),
             live_overlay_local_model: s(Self::LIVE_OVERLAY_LOCAL_MODEL_KEY).unwrap_or_else(|| LOCAL_MODEL_ID.into()),
+            agent_access: b(Self::AGENT_ACCESS_KEY, false),
             observers: Vec::new(),
             prefs: p,
         }
@@ -247,6 +269,7 @@ impl SettingsStore {
     bool_prop!(deferred_processing, set_deferred_processing, Self::DEFERRED_PROCESSING_KEY, DeferredProcessing);
     string_prop!(summary_template_id, set_summary_template_id, Self::SUMMARY_TEMPLATE_KEY, SummaryTemplateId);
     string_prop!(deepseek_model, set_deepseek_model, Self::DEEPSEEK_MODEL_KEY, DeepseekModel);
+    string_prop!(glm_model, set_glm_model, Self::GLM_MODEL_KEY, GlmModel);
     bool_prop!(live_overlay, set_live_overlay, Self::LIVE_OVERLAY_KEY, LiveOverlay);
     string_prop!(live_overlay_model, set_live_overlay_model, Self::LIVE_OVERLAY_MODEL_KEY, LiveOverlayModel);
     string_prop!(
@@ -255,6 +278,7 @@ impl SettingsStore {
         Self::LIVE_OVERLAY_LOCAL_MODEL_KEY,
         LiveOverlayLocalModel
     );
+    bool_prop!(agent_access, set_agent_access, Self::AGENT_ACCESS_KEY, AgentAccess);
 
     pub fn tiny_asr_language(&self) -> TinyASRLanguage {
         self.tiny_asr_language
@@ -266,6 +290,51 @@ impl SettingsStore {
         self.notify(SettingsField::TinyASRLanguage);
     }
 
+    // MARK: cloud providers (Ember 2.0, `cloud.rs`)
+
+    /// Chosen model id of `p` ("" = auto).
+    pub fn cloud_model(&self, p: CloudProvider) -> &str {
+        match p {
+            CloudProvider::DeepSeek => self.deepseek_model(),
+            CloudProvider::Glm => self.glm_model(),
+        }
+    }
+
+    pub fn set_cloud_model(&mut self, p: CloudProvider, v: impl Into<String>) {
+        match p {
+            CloudProvider::DeepSeek => self.set_deepseek_model(v),
+            CloudProvider::Glm => self.set_glm_model(v),
+        }
+    }
+
+    /// Region of `p`'s key (DeepSeek: always global).
+    pub fn cloud_region(&self, p: CloudProvider) -> CloudRegion {
+        match p {
+            CloudProvider::DeepSeek => CloudRegion::Global,
+            CloudProvider::Glm => CloudRegion::from_raw(&self.glm_region),
+        }
+    }
+
+    /// Stores the region of `p`'s key (no-op for DeepSeek).
+    pub fn set_cloud_region(&mut self, p: CloudProvider, r: CloudRegion) {
+        if p == CloudProvider::Glm {
+            self.glm_region = r.raw_value().into();
+            self.prefs.set_string(Self::GLM_REGION_KEY, &self.glm_region);
+            self.notify(SettingsField::GlmRegion);
+        }
+    }
+
+    /// Where summaries are generated ([`SummaryEngine::resolve`]; `has_key` = secret present).
+    pub fn summary_engine(&self, has_key: impl Fn(CloudProvider) -> bool) -> SummaryEngine {
+        SummaryEngine::resolve(Some(&self.summary_engine), has_key)
+    }
+
+    pub fn set_summary_engine(&mut self, e: SummaryEngine) {
+        self.summary_engine = e.raw_value().into();
+        self.prefs.set_string(Self::SUMMARY_ENGINE_KEY, &self.summary_engine);
+        self.notify(SettingsField::SummaryEngine);
+    }
+
     // MARK: static getters (read `UserDefaults.standard` directly)
 
     /// Meeting titles from Apple Calendar (opt-in; default off).
@@ -273,15 +342,38 @@ impl SettingsStore {
         prefs::standard().bool(Self::CALENDAR_TITLES_KEY).unwrap_or(false)
     }
 
-    /// Chosen DeepSeek model id, or `None` when none stored / empty.
-    pub fn deepseek_model_id() -> Option<String> {
-        prefs::standard().string(Self::DEEPSEEK_MODEL_KEY).filter(|v| !v.is_empty())
+    /// Chosen model id of `p`, or `None` when none stored / empty.
+    pub fn cloud_model_id(p: CloudProvider) -> Option<String> {
+        prefs::standard().string(p.model_key()).filter(|v| !v.is_empty())
+    }
+
+    /// Region of `p`'s stored key.
+    pub fn cloud_region_static(p: CloudProvider) -> CloudRegion {
+        match p {
+            CloudProvider::DeepSeek => CloudRegion::Global,
+            CloudProvider::Glm => CloudRegion::from_raw(&prefs::standard().string(Self::GLM_REGION_KEY).unwrap_or_default()),
+        }
+    }
+
+    /// The cloud provider summaries (and the live overlay's cloud route) use right now, or
+    /// `None` = local. `has_key` = "the provider's secret is stored".
+    pub fn active_cloud_provider(has_key: impl Fn(CloudProvider) -> bool) -> Option<CloudProvider> {
+        SummaryEngine::active_cloud(prefs::standard().string(Self::SUMMARY_ENGINE_KEY).as_deref(), has_key)
     }
 
     /// Stored summary model id if it is in the catalog, else the default.
     pub fn current_summary_model_id() -> String {
-        let stored = prefs::standard().string(Self::SUMMARY_KEY).unwrap_or_else(|| SummaryCatalog::DEFAULT_ID.into());
-        if SummaryCatalog::spec(&stored).is_some() { stored } else { SummaryCatalog::DEFAULT_ID.into() }
+        let p = prefs::standard();
+        let stored = p.string(Self::SUMMARY_KEY).unwrap_or_else(|| Self::default_summary_model_id(&*p).into());
+        if SummaryCatalog::spec(&stored).is_some() { stored } else { Self::default_summary_model_id(&*p).into() }
+    }
+
+    /// Implicit summary model when none is stored. New installs get [`SummaryCatalog::DEFAULT_ID`]
+    /// (Qwen3.5 4B in the Rust port); an already-onboarded install that never stored a choice
+    /// keeps Swift 1.7.1's default (Qwen3 4B 2507) so the default change never switches existing
+    /// users to a model they have not downloaded.
+    pub fn default_summary_model_id(p: &dyn PrefsBackend) -> &'static str {
+        if p.bool(keys::ONBOARDED).unwrap_or(false) { SummaryCatalog::SWIFT_DEFAULT_ID } else { SummaryCatalog::DEFAULT_ID }
     }
 
     /// Stored transcription model id (any engine) if it is in the catalog, else the default.
@@ -475,6 +567,23 @@ mod tests {
     }
 
     #[test]
+    fn test_summary_default_new_install_vs_existing_user() {
+        run(|p| {
+            p.remove(SettingsStore::SUMMARY_KEY);
+            p.remove(keys::ONBOARDED);
+            assert_eq!(SettingsStore::current_summary_model_id(), "qwen3.5:4b");
+            assert_eq!(SettingsStore::new().summary_model_id(), "qwen3.5:4b");
+            // Already onboarded (Swift 1.7.1 / earlier 2.0 build) with nothing stored: no switch.
+            p.set_bool(keys::ONBOARDED, true);
+            assert_eq!(SettingsStore::current_summary_model_id(), "qwen3:4b-2507");
+            assert_eq!(SettingsStore::new().summary_model_id(), "qwen3:4b-2507");
+            // An explicit choice always wins.
+            p.set_string(SettingsStore::SUMMARY_KEY, "qwen3:1.7b");
+            assert_eq!(SettingsStore::current_summary_model_id(), "qwen3:1.7b");
+        });
+    }
+
+    #[test]
     fn test_current_whisper_model_id_garbage_falls_back_to_default() {
         run(|p| {
             p.set_string(SettingsStore::WHISPER_KEY, "nonsense");
@@ -504,14 +613,13 @@ mod tests {
 
     #[test]
     fn test_tiny_asr_language_maps_interface_and_explicit_codes() {
-        use AppLanguage::{En, Ru, Zh};
+        use AppLanguage::{En, Ru};
         assert_eq!(TinyASRLanguage::Interface.language_code(En), Some("en"));
         assert_eq!(TinyASRLanguage::Interface.language_code(Ru), Some("ru"));
-        assert_eq!(TinyASRLanguage::Interface.language_code(Zh), None);
         assert_eq!(TinyASRLanguage::Auto.language_code(Ru), None);
         assert_eq!(TinyASRLanguage::En.language_code(Ru), Some("en"));
         assert_eq!(TinyASRLanguage::Ru.language_code(En), Some("ru"));
-        assert_eq!(TinyASRLanguage::Uk.language_code(Zh), Some("uk"));
+        assert_eq!(TinyASRLanguage::Uk.language_code(En), Some("uk"));
     }
 
     #[test]
@@ -555,8 +663,9 @@ mod tests {
     fn init_defaults_match_swift() {
         run(|_| {
             let s = SettingsStore::new();
-            assert_eq!(s.summary_model_id(), "qwen3:4b-2507");
-            assert_eq!(s.whisper_model_id(), "openai_whisper-large-v3_turbo");
+            // Fresh install (not onboarded): the Rust port's default (Swift: qwen3:4b-2507).
+            assert_eq!(s.summary_model_id(), "qwen3.5:4b");
+            assert_eq!(s.whisper_model_id(), "tinyasr-en-ru-uk");
             assert!(s.auto_summary() && s.notifications_enabled() && s.notify_on_start());
             assert!(!s.deferred_processing() && !s.calendar_titles_enabled() && !s.live_overlay());
             assert_eq!(s.export_folder_path(), SettingsStore::default_export_folder());
@@ -597,9 +706,54 @@ mod tests {
             p.set_string(SettingsStore::SUMMARY_TEMPLATE_KEY, "");
             assert_eq!(SettingsStore::current_summary_template_id(), "standard");
             p.set_string(SettingsStore::DEEPSEEK_MODEL_KEY, "");
-            assert_eq!(SettingsStore::deepseek_model_id(), None);
+            assert_eq!(SettingsStore::cloud_model_id(CloudProvider::DeepSeek), None);
             p.set_string(SettingsStore::DEEPSEEK_MODEL_KEY, "deepseek-chat");
-            assert_eq!(SettingsStore::deepseek_model_id().as_deref(), Some("deepseek-chat"));
+            assert_eq!(SettingsStore::cloud_model_id(CloudProvider::DeepSeek).as_deref(), Some("deepseek-chat"));
         });
+    }
+
+    /// 2.0 cloud keys are additive: a 1.x defaults domain (only `ember.deepseekModel`) keeps
+    /// DeepSeek active when its key exists, and nothing is written until the user acts.
+    #[test]
+    fn cloud_provider_settings_are_additive_and_migrate_1x() {
+        run(|p| {
+            p.set_string(SettingsStore::DEEPSEEK_MODEL_KEY, "deepseek-chat");
+            let ds_key = |c: CloudProvider| c == CloudProvider::DeepSeek;
+            assert_eq!(SettingsStore::active_cloud_provider(ds_key), Some(CloudProvider::DeepSeek));
+            assert_eq!(SettingsStore::active_cloud_provider(|_| false), None);
+            let s = SettingsStore::new();
+            assert_eq!(s.summary_engine(ds_key), SummaryEngine::Cloud(CloudProvider::DeepSeek));
+            assert_eq!(s.cloud_model(CloudProvider::DeepSeek), "deepseek-chat");
+            assert_eq!(s.cloud_model(CloudProvider::Glm), "");
+            assert_eq!(s.cloud_region(CloudProvider::Glm), CloudRegion::Global);
+            assert_eq!(p.string(SettingsStore::SUMMARY_ENGINE_KEY), None, "reading never writes");
+            assert_eq!(SettingsStore::cloud_model_id(CloudProvider::Glm), None);
+            assert_eq!(SettingsStore::cloud_region_static(CloudProvider::Glm), CloudRegion::Global);
+        });
+    }
+
+    #[test]
+    fn cloud_setters_persist_and_notify() {
+        let mem = Arc::new(MemoryPrefs::new());
+        let mut s = SettingsStore::with_prefs(mem.clone());
+        let fired = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let f = fired.clone();
+        s.observe(move |field| f.borrow_mut().push(field));
+        s.set_summary_engine(SummaryEngine::Cloud(CloudProvider::Glm));
+        s.set_cloud_model(CloudProvider::Glm, "glm-5.3-flash");
+        s.set_cloud_region(CloudProvider::Glm, CloudRegion::China);
+        s.set_cloud_region(CloudProvider::DeepSeek, CloudRegion::China); // no-op
+        s.set_summary_engine(SummaryEngine::Local);
+        assert_eq!(mem.string(SettingsStore::SUMMARY_ENGINE_KEY).as_deref(), Some("local"));
+        assert_eq!(mem.string(SettingsStore::GLM_MODEL_KEY).as_deref(), Some("glm-5.3-flash"));
+        assert_eq!(mem.string(SettingsStore::GLM_REGION_KEY).as_deref(), Some("cn"));
+        assert_eq!(mem.string(SettingsStore::DEEPSEEK_MODEL_KEY), None);
+        assert_eq!(
+            *fired.borrow(),
+            vec![SettingsField::SummaryEngine, SettingsField::GlmModel, SettingsField::GlmRegion, SettingsField::SummaryEngine]
+        );
+        let again = SettingsStore::with_prefs(mem);
+        assert_eq!(again.summary_engine(|_| true), SummaryEngine::Local);
+        assert_eq!(again.cloud_region(CloudProvider::Glm), CloudRegion::China);
     }
 }

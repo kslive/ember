@@ -418,6 +418,56 @@ fn summary_only_requeue(home: &std::path::Path) {
     assert_eq!(r.model.meetings().len(), 1);
 }
 
+/// Summary routing to the active cloud provider (2.0): explicit GLM (China region) → GLM;
+/// a 1.x install (no `ember.summaryEngine`) with a DeepSeek key → DeepSeek; explicit `local`
+/// → never the cloud. Every cloud failure falls back to the local model with the provider's toast.
+fn cloud_provider_routing(home: &std::path::Path) {
+    let r = rig(home, "cloudroute");
+    let p = prefs();
+    let record_once = |r: &Rig| {
+        let before = r.model.meetings().len();
+        r.calls.fire(CallEvent::CallStart);
+        wait_recording(r);
+        r.rec.set_elapsed(40.0);
+        r.calls.fire(CallEvent::CallEnd);
+        assert!(pump_until(T, || r.model.meetings().len() == before + 1));
+        wait_idle(r);
+    };
+    let cloud_calls = |r: &Rig| r.journal.entries().into_iter().filter(|e| e.starts_with("sum.cloud")).collect::<Vec<_>>();
+    *r.platform.key.lock().unwrap() = Some("ds-k".into());
+    *r.platform.glm_key.lock().unwrap() = Some("glm-k".into());
+
+    // Explicit GLM with a BigModel (China) key.
+    p.set_string(keys::SUMMARY_ENGINE, "glm");
+    p.set_string(keys::GLM_REGION, "cn");
+    record_once(&r);
+    assert_eq!(cloud_calls(&r), ["sum.cloud glm China key=glm-k"]);
+    let j = r.journal.entries();
+    let cloud_at = j.iter().position(|e| e.starts_with("sum.cloud")).unwrap();
+    assert!(j.iter().rposition(|e| e.starts_with("sum.summarize")).unwrap() > cloud_at, "local fallback after the cloud failure");
+    assert!(r.model.summary(&r.model.meetings()[0].id).is_some(), "fallback summary saved");
+
+    // 1.x defaults: no engine stored, DeepSeek key present → DeepSeek, zero migration writes.
+    p.remove(keys::SUMMARY_ENGINE);
+    p.remove(keys::GLM_REGION);
+    record_once(&r);
+    assert_eq!(cloud_calls(&r).last().map(String::as_str), Some("sum.cloud deepseek Global key=ds-k"));
+    assert_eq!(p.string(keys::SUMMARY_ENGINE), None);
+
+    // Explicit local: keys are ignored.
+    p.set_string(keys::SUMMARY_ENGINE, "local");
+    let n = cloud_calls(&r).len();
+    record_once(&r);
+    assert_eq!(cloud_calls(&r).len(), n, "local engine never calls the cloud");
+
+    // Chosen provider without a key → local, not the other provider.
+    p.set_string(keys::SUMMARY_ENGINE, "glm");
+    *r.platform.glm_key.lock().unwrap() = None;
+    record_once(&r);
+    assert_eq!(cloud_calls(&r).len(), n, "no silent switch to DeepSeek");
+    p.remove(keys::SUMMARY_ENGINE);
+}
+
 fn quit_drain(home: &std::path::Path) {
     let r = rig(home, "quit");
     assert_eq!(lifecycle::should_terminate(&r.model, |_| panic!("no reply when idle")), TerminateReply::Now);
@@ -503,6 +553,7 @@ fn main() {
         ("deferred_queue_with_interruption", Box::new({ let h = home.clone(); move || deferred_queue_with_interruption(&h) })),
         ("delete_queued_meeting", Box::new({ let h = home.clone(); move || delete_queued_meeting(&h) })),
         ("summary_only_requeue", Box::new({ let h = home.clone(); move || summary_only_requeue(&h) })),
+        ("cloud_provider_routing", Box::new({ let h = home.clone(); move || cloud_provider_routing(&h) })),
         ("quit_drain", Box::new({ let h = home.clone(); move || quit_drain(&h) })),
         ("select_adjacent", Box::new({ let h = home.clone(); move || select_adjacent(&h) })),
     ];

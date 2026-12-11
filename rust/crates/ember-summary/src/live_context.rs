@@ -61,7 +61,6 @@ pub fn system(lang: AppLanguage) -> &'static str {
     match lang {
         AppLanguage::Ru => g::LIVE_SYSTEM_RU,
         AppLanguage::En => g::LIVE_SYSTEM_EN,
-        AppLanguage::Zh => g::LIVE_SYSTEM_ZH,
     }
 }
 
@@ -70,7 +69,6 @@ pub fn system_local(lang: AppLanguage) -> &'static str {
     match lang {
         AppLanguage::Ru => g::LIVE_SYSTEM_LOCAL_RU,
         AppLanguage::En => g::LIVE_SYSTEM_LOCAL_EN,
-        AppLanguage::Zh => g::LIVE_SYSTEM_LOCAL_ZH,
     }
 }
 
@@ -208,7 +206,6 @@ pub fn export_text(items: &[(f64, LiveContext)], lang: AppLanguage) -> String {
     let (q, a) = match lang {
         AppLanguage::Ru => ("Вопрос", "Ответ"),
         AppLanguage::En => ("Q", "Reply"),
-        AppLanguage::Zh => ("问题", "回答"),
     };
     items
         .iter()
@@ -285,11 +282,9 @@ fn topic_tokens(s: &str) -> HashSet<String> {
     alnum_words(&s.to_lowercase()).filter(|w| gcount(w) >= 3).map(|w| gprefix(w, 4).to_string()).collect()
 }
 
-/// `rejectForeignScript(_:lang:)` (LC:383-390).
-pub fn reject_foreign_script(ctx: LiveContext, lang: AppLanguage) -> Option<LiveContext> {
-    if lang == AppLanguage::Zh {
-        return Some(ctx);
-    }
+/// `rejectForeignScript(_:lang:)` (LC:383-390). Ember 2.0 has no Chinese UI language, so the
+/// 1.7.1 `zh` exemption is gone and CJK leaks are stripped from every overlay.
+pub fn reject_foreign_script(ctx: LiveContext) -> Option<LiveContext> {
     if contains_cjk(&ctx.topic) {
         return None;
     }
@@ -325,11 +320,10 @@ mod tests {
 
     #[test]
     fn prompts_are_native_per_language() {
-        let (ru, en, zh) = (system(AppLanguage::Ru), system(AppLanguage::En), system(AppLanguage::Zh));
+        let (ru, en) = (system(AppLanguage::Ru), system(AppLanguage::En));
         assert!(ru.contains("по-русски"));
         assert!(en.contains("in English"));
-        assert!(zh.contains("用中文"));
-        for p in [ru, en, zh] {
+        for p in [ru, en] {
             assert!(!p.contains("{{LANGUAGE}}"));
             assert!(p.contains("80"));
         }
@@ -428,11 +422,9 @@ mod tests {
     fn local_prompts_are_native_with_few_shot() {
         let ru = system_local(AppLanguage::Ru);
         let en = system_local(AppLanguage::En);
-        let zh = system_local(AppLanguage::Zh);
         assert!(ru.contains("по-русски"));
         assert!(en.contains("in English"));
-        assert!(zh.contains("用中文"));
-        for (p, m) in [(ru, "Вопрос:"), (en, "Q:"), (zh, "问题：")] {
+        for (p, m) in [(ru, "Вопрос:"), (en, "Q:")] {
             assert!(!p.contains("{{LANGUAGE}}"));
             assert!(p.contains("- "));
             assert!(p.contains(m));
@@ -480,10 +472,9 @@ mod tests {
     #[test]
     fn reject_foreign_script_cases() {
         let leaky = LiveContext::new("Появление физики", s(&["Изучает自然界 и законы", "В седьмом классе — экскурсия"]));
-        assert_eq!(reject_foreign_script(leaky, AppLanguage::Ru).unwrap().points, s(&["В седьмом классе — экскурсия"]));
-        assert!(reject_foreign_script(LiveContext::new("更深入 изучение", vec![]), AppLanguage::Ru).is_none());
-        let zh = LiveContext::new("预算讨论", s(&["市场预算削减 10%"]));
-        assert_eq!(reject_foreign_script(zh, AppLanguage::Zh).unwrap().topic, "预算讨论");
+        assert_eq!(reject_foreign_script(leaky).unwrap().points, s(&["В седьмом классе — экскурсия"]));
+        assert!(reject_foreign_script(LiveContext::new("更深入 изучение", vec![])).is_none());
+        assert!(reject_foreign_script(LiveContext::new("预算讨论", s(&["市场预算削减 10%"]))).is_none());
     }
 
     #[test]

@@ -55,7 +55,7 @@ pub enum AppRoute {
 /// `QueuedWork` (AM:60-63).
 #[derive(Clone, Debug, PartialEq)]
 enum QueuedWork {
-    Full { mic16k: Option<PathBuf>, sys16k: Option<PathBuf>, lang: String },
+    Full { mic16k: Option<PathBuf>, sys16k: Option<PathBuf> },
     SummaryOnly,
 }
 
@@ -180,8 +180,9 @@ fn prefs() -> Arc<dyn PrefsBackend> {
     ember_core::prefs::standard()
 }
 
-/// `whisperLang()` (AM:449).
-fn whisper_lang() -> String {
+/// `whisperLang()` (AM:449) — the UI language; since 2.0 only the summary uses it (TinyASR reads
+/// `ember.tinyASRLanguage`, GigaAM is Russian-only).
+fn ui_lang() -> String {
     AppLanguage::current().raw_value().to_string()
 }
 
@@ -328,7 +329,9 @@ impl AppModel {
         match e {
             LiveEvent::Entries(v) => self.live_entries.set(v),
             LiveEvent::Phase(p) => self.live_phase.set(p),
-            LiveEvent::CloudError(reason) => self.show_toast(format!("DeepSeek: {reason}"), ToastTone::Warn),
+            LiveEvent::CloudError(provider, reason) => {
+                self.show_toast(format!("{}: {reason}", provider.display_name()), ToastTone::Warn)
+            }
         }
     }
 
@@ -465,14 +468,13 @@ impl AppModel {
         self.inner.borrow_mut().toast_task = Some(task);
     }
 
-    /// `notify(_:_:_:)` (AM:139-162).
-    fn notify(&self, en: &str, ru: &str, zh: &str) {
+    /// `notify(_:_:_:)` (AM:139-162), minus 1.7.1's zh text (Ember 2.0 is en/ru).
+    fn notify(&self, en: &str, ru: &str) {
         if !SettingsStore::notifications_on() {
             return;
         }
         let body = match AppLanguage::current() {
             AppLanguage::Ru => ru,
-            AppLanguage::Zh => zh,
             AppLanguage::En => en,
         }
         .to_string();
@@ -602,7 +604,6 @@ impl AppModel {
     fn default_title(lang: AppLanguage) -> &'static str {
         match lang {
             AppLanguage::Ru => "Новая запись",
-            AppLanguage::Zh => "新录音",
             AppLanguage::En => "New recording",
         }
     }

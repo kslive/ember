@@ -35,6 +35,12 @@ pub fn reveal(paths: &[PathBuf]) {
     NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&urls));
 }
 
+/// System Settings › Accessibility › Display › Reduce motion
+/// (`NSWorkspace.shared.accessibilityDisplayShouldReduceMotion`).
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 /// `urlForApplication(withBundleIdentifier:)`.
 pub fn url_for_application(bundle_id: &str) -> Option<PathBuf> {
     NSWorkspace::sharedWorkspace()

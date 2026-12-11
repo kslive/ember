@@ -2,6 +2,8 @@
 //! rebuilt from a closure every time it opens (`menuNeedsUpdate:`), so titles and
 //! Pause/Resume/Stop always reflect current state.
 
+use std::cell::Cell;
+
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{NSImage, NSMenu, NSStatusBar, NSStatusItem, NSVariableStatusItemLength};
@@ -15,6 +17,7 @@ pub struct StatusItem {
     item: Retained<NSStatusItem>,
     menu: Retained<NSMenu>,
     source: Retained<MenuSource>,
+    removed: Cell<bool>,
 }
 
 impl StatusItem {
@@ -27,7 +30,7 @@ impl StatusItem {
         let source = MenuSource::new(false);
         menu.setDelegate(Some(ProtocolObject::from_ref(&*source)));
         item.setMenu(Some(&menu));
-        StatusItem { item, menu, source }
+        StatusItem { item, menu, source, removed: Cell::new(false) }
     }
 
     /// SF Symbol label (`waveform` idle, `waveform.circle.fill` while recording); template image
@@ -50,8 +53,15 @@ impl StatusItem {
         self.source.set_build(build);
     }
 
-    pub fn set_visible(&self, visible: bool) {
-        self.item.setVisible(visible);
+    /// Takes the item out of the menu bar; its menu keeps working programmatically
+    /// (`rebuild_now`). Unlike `isVisible = false`, this persists nothing: AppKit writes
+    /// `NSStatusItem VisibleCC <autosave name>` into the app's defaults domain for a hidden item,
+    /// which would hide the icon in every later launch sharing the bundle id.
+    pub fn remove_from_menu_bar(&self) {
+        // Idempotent: `Drop` removes too, and the item must leave the bar exactly once.
+        if !self.removed.replace(true) {
+            NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        }
     }
 
     pub fn ns_status_item(&self) -> &NSStatusItem {
@@ -74,6 +84,6 @@ impl Default for StatusItem {
 impl Drop for StatusItem {
     fn drop(&mut self) {
         self.menu.setDelegate(None);
-        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        self.remove_from_menu_bar();
     }
 }
