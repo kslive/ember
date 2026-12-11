@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::Duration;
 
@@ -122,6 +122,29 @@ struct Loading {
     request: u64,
     cancel: Cancel,
     done: Done,
+}
+
+/// Transfer progress shared between a download thread and its UI poll. Deliberate fix (PLAN.md
+/// §9): Swift polls only the model folder, which a file reaches when it is COMPLETE (it is
+/// transferred into a temp file and TinyASR stages in `.partial-*`), so the bar froze for the
+/// whole transfer of a large file.
+#[derive(Default)]
+struct TransferProgress {
+    /// Bytes of finished files that are not in the polled folder yet (TinyASR stages elsewhere).
+    completed: AtomicU64,
+    /// Bytes written so far for the file in flight.
+    in_flight: AtomicU64,
+    /// `Progress.fractionCompleted` of the Whisper hub snapshot, as `f64` bits.
+    fraction_bits: AtomicU64,
+}
+
+impl TransferProgress {
+    fn set_in_flight(&self, bytes: u64) {
+        self.in_flight.store(bytes, Ordering::Relaxed);
+    }
+    fn fraction(&self) -> f64 {
+        f64::from_bits(self.fraction_bits.load(Ordering::Relaxed))
+    }
 }
 
 #[derive(Clone)]
@@ -409,44 +432,51 @@ impl TranscriptionService {
         }
     }
 
-    /// `runDownload(_:)` (`:139-170`).
+    /// `runDownload(_:)` (`:139-170`), with byte-accurate progress during each transfer.
     fn run_download(&self, variant: &str, cancel: &CancelToken) {
         let expected = TranscriptionCatalog::spec(variant).map_or(1, |s| s.size_mb) * 1_000_000;
         let dir = self.model_dir(variant);
         let engine = TranscriptionCatalog::engine(variant);
-        let poll = (engine != TranscriptionEngine::TinyASR).then(|| {
-            let poll = Cancel::new();
-            let (service, dir, variant, stop) = (self.clone(), dir.clone(), variant.to_string(), poll.clone());
+        let progress = Arc::new(TransferProgress::default());
+        let poll = Cancel::new();
+        {
+            let (service, dir, variant, stop, progress) = (self.clone(), dir.clone(), variant.to_string(), poll.clone(), progress.clone());
             std::thread::spawn(move || {
+                let mut shown = 0.0f64;
                 while stop.sleep(Duration::from_millis(500)) {
-                    let size = paths::dir_size(&dir) as i64;
-                    let frac = if expected > 0 { (size as f64 / expected as f64).min(0.99) } else { 0.0 };
+                    let on_disk = if engine == TranscriptionEngine::TinyASR {
+                        progress.completed.load(Ordering::Relaxed)
+                    } else {
+                        paths::dir_size(&dir)
+                    };
+                    let bytes = on_disk + progress.in_flight.load(Ordering::Relaxed);
+                    let by_bytes = if expected > 0 { bytes as f64 / expected as f64 } else { 0.0 };
+                    // Never step back: a finished file leaves `in_flight` a moment before it lands.
+                    shown = shown.max(by_bytes.max(progress.fraction()).min(0.99));
                     let mut s = service.lock();
                     if matches!(s.states.get(&variant), Some(ModelDownloadState::Downloading(_))) {
-                        s.states.insert(variant.clone(), ModelDownloadState::Downloading(frac));
+                        s.states.insert(variant.clone(), ModelDownloadState::Downloading(shown));
                     }
                 }
             });
-            poll
-        });
+        }
         let result = match engine {
-            TranscriptionEngine::GigaAM => download_giga_files(&dir, cancel),
-            TranscriptionEngine::TinyASR => self.download_tiny_files(variant, &dir, expected, cancel),
+            TranscriptionEngine::GigaAM => download_giga_files(&dir, cancel, &progress),
+            TranscriptionEngine::TinyASR => self.download_tiny_files(&dir, cancel, &progress),
             TranscriptionEngine::WhisperKit => {
                 let lock = self.whisper_download_lock(variant);
                 let _serial = lock.lock().unwrap_or_else(|e| e.into_inner());
                 if cancel.is_cancelled() {
                     Err("cancelled".into())
                 } else {
-                    crate::whisper::download(variant, &self.inner.locations.whisper_download_base(), &|_| {}, Some(cancel))
+                    let on_fraction = |f: f64| progress.fraction_bits.store(f.to_bits(), Ordering::Relaxed);
+                    crate::whisper::download(variant, &self.inner.locations.whisper_download_base(), &on_fraction, Some(cancel))
                         .map(|_| ())
                         .map_err(|e| e.to_string())
                 }
             }
         };
-        if let Some(poll) = poll {
-            poll.cancel();
-        }
+        poll.cancel();
         if cancel.is_cancelled() {
             return;
         }
@@ -464,7 +494,7 @@ impl TranscriptionService {
     }
 
     /// Stages and verifies every TinyASR file before making the model visible (`:190-220`).
-    fn download_tiny_files(&self, variant: &str, dir: &Path, expected_bytes: i64, cancel: &CancelToken) -> Result<(), String> {
+    fn download_tiny_files(&self, dir: &Path, cancel: &CancelToken, progress: &TransferProgress) -> Result<(), String> {
         const CANCELLED: &str = "cancelled";
         let parent = dir.parent().unwrap_or(dir);
         let stage = parent.join(format!(".partial-{}", uuid_string()));
@@ -476,7 +506,7 @@ impl TranscriptionService {
             }
         }
         let _cleanup = Cleanup(stage.clone());
-        let mut completed_bytes: i64 = 0;
+        let mut completed_bytes: u64 = 0;
         for asset in tinyasr::assets() {
             if cancel.is_cancelled() {
                 return Err(CANCELLED.into());
@@ -488,7 +518,9 @@ impl TranscriptionService {
             if reused {
                 continue;
             }
-            let tmp = http::download(&asset.url, &[], &|_, _| {}, cancel).map_err(|e| http_error_message(&e))?;
+            let result = http::download(&asset.url, &[], &|written, _| progress.set_in_flight(written), cancel);
+            progress.set_in_flight(0);
+            let tmp = result.map_err(|e| http_error_message(&e))?;
             struct RemoveFile(PathBuf);
             impl Drop for RemoveFile {
                 fn drop(&mut self) {
@@ -499,17 +531,13 @@ impl TranscriptionService {
             if cancel.is_cancelled() {
                 return Err(CANCELLED.into());
             }
-            let file_size = fs::metadata(&tmp).map(|m| m.len() as i64).unwrap_or(0);
+            let file_size = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
             tinyasr::prepare(&asset, &tmp, &stage).map_err(|e| e.to_string())?;
             if cancel.is_cancelled() {
                 return Err(CANCELLED.into());
             }
             completed_bytes += file_size;
-            let mut s = self.lock();
-            s.states.insert(
-                variant.to_string(),
-                ModelDownloadState::Downloading((completed_bytes as f64 / expected_bytes as f64).min(0.99)),
-            );
+            progress.completed.store(completed_bytes, Ordering::Relaxed);
         }
         if cancel.is_cancelled() {
             return Err(CANCELLED.into());
@@ -652,7 +680,7 @@ impl TranscriptionService {
                 let c = http_cancel.clone();
                 cancel.on_cancel(move || c.cancel())
             };
-            if let Err(message) = download_giga_files(&dir, &http_cancel) {
+            if let Err(message) = download_giga_files(&dir, &http_cancel, &TransferProgress::default()) {
                 if cancel.is_cancelled() {
                     return;
                 }
@@ -895,7 +923,7 @@ fn whisper_segments(results: &[crate::whisper::TranscriptionResult], meeting_id:
 
 /// Plain sequential HuggingFace downloads of the GigaAM files; present files are skipped
 /// (`downloadGigaFiles(to:)`, `:174-187`).
-fn download_giga_files(dir: &Path, cancel: &CancelToken) -> Result<(), String> {
+fn download_giga_files(dir: &Path, cancel: &CancelToken, progress: &TransferProgress) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     for name in GigaAMFiles::NAMES {
         let dest = dir.join(name);
@@ -905,7 +933,9 @@ fn download_giga_files(dir: &Path, cancel: &CancelToken) -> Result<(), String> {
         if cancel.is_cancelled() {
             return Err("cancelled".into());
         }
-        let tmp = http::download(&GigaAMFiles::url(name), &[], &|_, _| {}, cancel).map_err(|e| http_error_message(&e))?;
+        let result = http::download(&GigaAMFiles::url(name), &[], &|written, _| progress.set_in_flight(written), cancel);
+        progress.set_in_flight(0);
+        let tmp = result.map_err(|e| http_error_message(&e))?;
         let _ = fs::remove_file(&dest);
         move_item(&tmp, &dest).map_err(|e| e.to_string())?;
     }

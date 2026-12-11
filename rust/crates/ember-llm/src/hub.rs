@@ -78,7 +78,12 @@ fn file_error(path: &Path, e: std::io::Error) -> LlmError {
 /// listed size; requires HTTP 200; creates parent dirs; replaces the destination.
 /// Cancellation is checked before each file (`Task.checkCancellation()`) and aborts the
 /// in-flight transfer.
-pub fn download(repo: &str, dir: &Path, cancel: &CancelToken) -> Result<(), LlmError> {
+///
+/// `in_flight(bytes)` reports the bytes written so far for the file being transferred (it
+/// lives in a temp file outside `dir` until complete) and `0` once that file is in `dir`.
+/// Deliberate fix (PLAN.md §9): Swift's progress poll counts only `dir`, so a single-file
+/// 1 GB model sat at "2 / 1000 MB · 0%" for the whole transfer and looked frozen.
+pub fn download(repo: &str, dir: &Path, cancel: &CancelToken, in_flight: &(dyn Fn(u64) + Sync)) -> Result<(), LlmError> {
     std::fs::create_dir_all(dir).map_err(|e| file_error(dir, e))?;
     for file in files(repo, cancel)? {
         if cancel.is_cancelled() {
@@ -92,7 +97,9 @@ pub fn download(repo: &str, dir: &Path, cancel: &CancelToken) -> Result<(), LlmE
             continue;
         }
         let src = format!("https://huggingface.co/{repo}/resolve/main/{}", file.rfilename);
-        let (tmp, status) = http::download_any_status(&src, &[], &|_, _| {}, cancel).map_err(http_err)?;
+        let result = http::download_any_status(&src, &[], &|written, _| in_flight(written), cancel);
+        in_flight(0);
+        let (tmp, status) = result.map_err(http_err)?;
         if status != 200 {
             let _ = std::fs::remove_file(&tmp);
             return Err(LlmError::BadServerResponse);

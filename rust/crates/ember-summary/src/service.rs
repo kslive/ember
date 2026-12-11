@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -40,7 +40,7 @@ pub enum SummaryEvent {
     States(HashMap<String, ModelDownloadState>),
 }
 
-static NEXT_TASK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NEXT_TASK: AtomicU64 = AtomicU64::new(0);
 
 pub type SummaryCallback = Arc<dyn Fn(SummaryEvent) + Send + Sync>;
 
@@ -216,6 +216,20 @@ pub fn summary_parameters(max_tokens: u32) -> GenerateParameters {
     }
 }
 
+/// User message + extra chat-template context of `generateOnce` for a model family. Qwen3
+/// (hybrid thinking, every Swift 1.7.1 model) keeps Swift's `/no_think` soft switch and no
+/// extra context — token-identical prompts. Families added by the Rust port use the template
+/// switch instead (Qwen3.5 thinks by default and ignores `/no_think`; GigaChat has no
+/// thinking mode and would read `/no_think` as literal text).
+pub fn summary_chat_input(model_type: &str, user_prompt: &str) -> (String, Option<ember_llm::AdditionalContext>) {
+    if model_type == "qwen3" {
+        return (format!("{user_prompt}\n\n/no_think"), None);
+    }
+    let mut extra = ember_llm::AdditionalContext::new();
+    extra.insert("enable_thinking".into(), serde_json::Value::Bool(false));
+    (user_prompt.to_string(), Some(extra))
+}
+
 impl SummaryService {
     /// `init()` → `refreshStates()`.
     pub fn new() -> Self {
@@ -343,16 +357,22 @@ impl SummaryService {
         let expected = SummaryCatalog::spec(id).map(|s| s.size_mb).unwrap_or(1) * 1_000_000;
         let dir = paths::mlx_model_dir(repo_id);
         let poll_stop = Arc::new(AtomicBool::new(false));
+        // Bytes of the file being transferred (outside `dir` until complete) — see `hub::download`.
+        let in_flight = Arc::new(AtomicU64::new(0));
         let poll = {
             let (this, dir, id, stop, cancel) = (self.clone(), dir.clone(), id.to_string(), poll_stop.clone(), cancel.clone());
+            let in_flight = in_flight.clone();
             thread::spawn(move || {
+                let mut shown = 0.0f64;
                 loop {
                     thread::sleep(Duration::from_millis(500));
                     if stop.load(Ordering::SeqCst) || cancel.is_cancelled() {
                         return;
                     }
-                    let size = paths::dir_size(&dir);
-                    let frac = if expected > 0 { (size as f64 / expected as f64).min(0.99) } else { 0.0 };
+                    let size = paths::dir_size(&dir) + in_flight.load(Ordering::Relaxed);
+                    // Never step back: a finished file leaves `in_flight` a moment before it lands in `dir`.
+                    shown = shown.max(if expected > 0 { (size as f64 / expected as f64).min(0.99) } else { 0.0 });
+                    let frac = shown;
                     // Check + write in one step (Swift: one MainActor hop, SS:91-93) so a
                     // concurrent cancel/delete is never overwritten.
                     let snap = {
@@ -370,7 +390,7 @@ impl SummaryService {
                 }
             })
         };
-        let result = hub::download(repo_id, &dir, cancel);
+        let result = hub::download(repo_id, &dir, cancel, &|bytes| in_flight.store(bytes, Ordering::Relaxed));
         poll_stop.store(true, Ordering::SeqCst);
         let _ = poll.join();
         if cancel.is_cancelled() {
@@ -460,7 +480,7 @@ impl SummaryService {
         let dir = paths::mlx_model_dir(repo_id);
         let result = (|| {
             if !is_downloaded(repo_id) {
-                hub::download(repo_id, &dir, cancel)?;
+                hub::download(repo_id, &dir, cancel, &|_| {})?;
             }
             ModelContainer::load(&dir)
         })();
@@ -493,14 +513,14 @@ impl SummaryService {
         let Some(container) = self.inner.state.lock().unwrap().loaded.as_ref().map(|l| l.container.clone()) else {
             return String::new();
         };
-        let user = format!("{user_prompt}\n\n/no_think");
         let params = summary_parameters(max_tokens);
         let abort = self.inner.abort_requested.clone();
         let res = memory::with_utility_qos(|| {
             container.perform(|ctx| {
+                let (user, extra) = summary_chat_input(ctx.model_type(), user_prompt);
                 ctx.generate_chat(
                     &[ChatMessage::system(system), ChatMessage::user(user)],
-                    None,
+                    extra.as_ref(),
                     &params,
                     &abort,
                     &mut |_| {},
