@@ -1,0 +1,138 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+# Marketing version of the Rust build (CFBundleShortVersionString). Must stay > 1.7.1 (OTA contract,
+# docs/rust-port/PLAN.md §4); the first 2.x launch after 1.x shows the 2.0 showcase.
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.metadata.ember]
+# CFBundleVersion — must stay > 18 (Ember 1.7.1) and increase monotonically.
+build = 19
+
+[workspace.dependencies]
+ember-platform = { path = "crates/ember-platform" }
+ember-core = { path = "crates/ember-core" }
+ember-store = { path = "crates/ember-store" }
+ember-audio = { path = "crates/ember-audio" }
+ember-asr = { path = "crates/ember-asr" }
+ember-mlx = { path = "crates/ember-mlx" }
+ember-llm = { path = "crates/ember-llm" }
+ember-summary = { path = "crates/ember-summary" }
+ember-updater = { path = "crates/ember-updater" }
+ember-ui = { path = "crates/ember-ui" }
+ember-design = { path = "crates/ember-design" }
+
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+# objc2 framework crates link every framework their default features reach. Defaults are cut
+# where they drag in frameworks Ember never uses (Swift Ember 1.7.1 does not link them either):
+# AppKit keeps its full default API minus the CloudKit/CoreData bridges; EventKit and
+# UserNotifications keep only what ember-platform calls (no MapKit/CoreLocation).
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std", "AppKitDefines", "AppKitErrors", "NSATSTypesetter", "NSAccessibility",
+    "NSAccessibilityColor", "NSAccessibilityConstants", "NSAccessibilityCustomAction",
+    "NSAccessibilityCustomRotor", "NSAccessibilityElement", "NSAccessibilityProtocols", "NSActionCell",
+    "NSAdaptiveImageGlyph", "NSAffineTransform", "NSAlert", "NSAlignmentFeedbackFilter", "NSAnimation",
+    "NSAnimationContext", "NSAppearance", "NSAppleScriptExtensions", "NSApplication",
+    "NSApplicationScripting", "NSArrayController", "NSAttributedString", "NSBackgroundExtensionView",
+    "NSBezierPath", "NSBitmapImageRep", "NSBox", "NSBrowser", "NSBrowserCell", "NSButton",
+    "NSButtonCell", "NSButtonTouchBarItem", "NSCIImageRep", "NSCachedImageRep",
+    "NSCandidateListTouchBarItem", "NSCell", "NSClickGestureRecognizer", "NSClipView",
+    "NSCollectionView", "NSCollectionViewCompositionalLayout", "NSCollectionViewFlowLayout",
+    "NSCollectionViewGridLayout", "NSCollectionViewLayout", "NSCollectionViewTransitionLayout",
+    "NSColor", "NSColorList", "NSColorPanel", "NSColorPicker", "NSColorPickerTouchBarItem",
+    "NSColorPicking", "NSColorSampler", "NSColorSpace", "NSColorWell", "NSComboBox", "NSComboBoxCell",
+    "NSComboButton", "NSControl", "NSController", "NSCursor", "NSCustomImageRep",
+    "NSCustomTouchBarItem", "NSDataAsset", "NSDatePicker", "NSDatePickerCell",
+    "NSDictionaryController", "NSDiffableDataSource", "NSDirection", "NSDockTile", "NSDocument",
+    "NSDocumentController", "NSDocumentScripting", "NSDragging", "NSDraggingItem", "NSDraggingSession",
+    "NSDrawer", "NSEPSImageRep", "NSErrors", "NSEvent", "NSFilePromiseProvider",
+    "NSFilePromiseReceiver", "NSFileWrapperExtensions", "NSFont", "NSFontAssetRequest",
+    "NSFontCollection", "NSFontDescriptor", "NSFontManager", "NSFontPanel", "NSForm", "NSFormCell",
+    "NSGestureRecognizer", "NSGlassEffectView", "NSGlyphGenerator", "NSGlyphInfo", "NSGradient",
+    "NSGraphics", "NSGraphicsContext", "NSGridView", "NSGroupTouchBarItem", "NSHapticFeedback",
+    "NSHelpManager", "NSImage", "NSImageCell", "NSImageRep", "NSImageView", "NSInputManager",
+    "NSInputServer", "NSInterfaceStyle", "NSItemBadge", "NSItemProvider", "NSKeyValueBinding",
+    "NSLayoutAnchor", "NSLayoutConstraint", "NSLayoutGuide", "NSLayoutManager", "NSLevelIndicator",
+    "NSLevelIndicatorCell", "NSMagnificationGestureRecognizer", "NSMatrix",
+    "NSMediaLibraryBrowserController", "NSMenu", "NSMenuItem", "NSMenuItemBadge", "NSMenuItemCell",
+    "NSMenuToolbarItem", "NSMovie", "NSNib", "NSNibConnector", "NSNibControlConnector",
+    "NSNibDeclarations", "NSNibLoading", "NSNibOutletConnector", "NSObjectController", "NSOpenGL",
+    "NSOpenGLLayer", "NSOpenGLView", "NSOpenPanel", "NSOutlineView", "NSPDFImageRep", "NSPDFInfo",
+    "NSPDFPanel", "NSPICTImageRep", "NSPageController", "NSPageLayout", "NSPanGestureRecognizer",
+    "NSPanel", "NSParagraphStyle", "NSPasteboard", "NSPasteboardItem", "NSPathCell",
+    "NSPathComponentCell", "NSPathControl", "NSPathControlItem", "NSPersistentDocument",
+    "NSPickerTouchBarItem", "NSPopUpButton", "NSPopUpButtonCell", "NSPopover", "NSPopoverTouchBarItem",
+    "NSPredicateEditor", "NSPredicateEditorRowTemplate", "NSPressGestureRecognizer",
+    "NSPressureConfiguration", "NSPreviewRepresentingActivityItem", "NSPrintInfo", "NSPrintOperation",
+    "NSPrintPanel", "NSPrinter", "NSProgressIndicator", "NSResponder", "NSRotationGestureRecognizer",
+    "NSRuleEditor", "NSRulerMarker", "NSRulerView", "NSRunningApplication", "NSSavePanel", "NSScreen",
+    "NSScrollView", "NSScroller", "NSScrubber", "NSScrubberItemView", "NSScrubberLayout",
+    "NSSearchField", "NSSearchFieldCell", "NSSearchToolbarItem", "NSSecureTextField",
+    "NSSegmentedCell", "NSSegmentedControl", "NSShadow", "NSSharingCollaborationModeRestriction",
+    "NSSharingService", "NSSharingServicePickerToolbarItem", "NSSharingServicePickerTouchBarItem",
+    "NSSlider", "NSSliderAccessory", "NSSliderCell", "NSSliderTouchBarItem", "NSSound",
+    "NSSpeechRecognizer", "NSSpeechSynthesizer", "NSSpellChecker", "NSSpellProtocol", "NSSplitView",
+    "NSSplitViewController", "NSSplitViewItem", "NSSplitViewItemAccessoryViewController",
+    "NSStackView", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSStepper", "NSStepperCell",
+    "NSStepperTouchBarItem", "NSStoryboard", "NSStoryboardSegue", "NSStringDrawing", "NSSwitch",
+    "NSTabView", "NSTabViewController", "NSTabViewItem", "NSTableCellView", "NSTableColumn",
+    "NSTableHeaderCell", "NSTableHeaderView", "NSTableRowView", "NSTableView",
+    "NSTableViewDiffableDataSource", "NSTableViewRowAction", "NSText", "NSTextAlternatives",
+    "NSTextAttachment", "NSTextAttachmentCell", "NSTextCheckingClient", "NSTextCheckingController",
+    "NSTextContainer", "NSTextContent", "NSTextContentManager", "NSTextElement", "NSTextField",
+    "NSTextFieldCell", "NSTextFinder", "NSTextInputClient", "NSTextInputContext",
+    "NSTextInsertionIndicator", "NSTextLayoutFragment", "NSTextLayoutManager", "NSTextLineFragment",
+    "NSTextList", "NSTextListElement", "NSTextRange", "NSTextSelection", "NSTextSelectionNavigation",
+    "NSTextStorage", "NSTextStorageScripting", "NSTextTable", "NSTextView",
+    "NSTextViewportLayoutController", "NSTintConfiguration", "NSTintProminence",
+    "NSTitlebarAccessoryViewController", "NSTokenField", "NSTokenFieldCell", "NSToolbar",
+    "NSToolbarItem", "NSToolbarItemGroup", "NSTouch", "NSTouchBar", "NSTouchBarItem", "NSTrackingArea",
+    "NSTrackingSeparatorToolbarItem", "NSTreeController", "NSTreeNode", "NSTypesetter",
+    "NSUserActivity", "NSUserDefaultsController", "NSUserInterfaceCompression",
+    "NSUserInterfaceItemIdentification", "NSUserInterfaceItemSearching", "NSUserInterfaceLayout",
+    "NSUserInterfaceValidation", "NSView", "NSViewController", "NSViewLayoutRegion",
+    "NSVisualEffectView", "NSWindow", "NSWindowController", "NSWindowRestoration", "NSWindowScripting",
+    "NSWindowTab", "NSWindowTabGroup", "NSWorkspace", "NSWritingToolsCoordinator",
+    "NSWritingToolsCoordinatorAnimationParameters", "NSWritingToolsCoordinatorContext", "bitflags",
+    "block2", "libc", "objc2-core-foundation", "objc2-core-graphics", "objc2-core-image",
+    "objc2-core-text", "objc2-core-video", "objc2-quartz-core"
+] }
+objc2-quartz-core = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-core-image = "0.3"
+objc2-web-kit = "0.3"
+objc2-core-audio = "0.3"
+objc2-core-audio-types = "0.3"
+objc2-audio-toolbox = "0.3"
+objc2-avf-audio = "0.3"
+objc2-event-kit = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "EKCalendar", "EKCalendarItem", "EKEvent", "EKEventStore", "EKObject", "EKTypes",
+] }
+objc2-service-management = "0.3"
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest",
+    "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter",
+] }
+objc2-security = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+# Keep the symbol table (function names in panic backtraces and crash reports); drop DWARF.
+strip = "debuginfo"
+panic = "unwind"

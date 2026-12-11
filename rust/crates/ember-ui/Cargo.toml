@@ -1,0 +1,53 @@
+[package]
+name = "ember-ui"
+description = "SwiftUI-shaped declarative UI rendered with AppKit + Core Animation + Core Text."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+objc2 = { workspace = true }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-quartz-core = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-core-text = { workspace = true }
+objc2-core-image = { workspace = true }
+objc2-web-kit = { workspace = true }
+objc2-metal = "0.3"
+serde_json = { workspace = true }
+png = "0.18"
+# Fast hashing for the per-render layout maps (keys are already-mixed u64 identities).
+rustc-hash = "2.1"
+
+[dev-dependencies]
+dispatch2 = { workspace = true }
+
+
+[[example]]
+name = "native-demo"
+path = "examples/native_demo.rs"
+
+[[example]]
+name = "calib-field"
+path = "examples/calib_field.rs"
+
+[[test]]
+name = "accessibility"
+harness = false
+
+# Real AppKit dispatch (offscreen window, synthesized NSEvents) needs the main thread.
+[[test]]
+name = "reentrancy"
+harness = false
+
+[[test]]
+name = "liveness"
+harness = false
+
+[[test]]
+name = "render_identity"
+harness = false

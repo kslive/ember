@@ -29,6 +29,12 @@ public enum ModelPaths {
             .appendingPathComponent(variant, isDirectory: true)
     }
 
+    public static func tinyASRModelDir(_ variant: String) -> URL {
+        appSupport()
+            .appendingPathComponent("models/tinyasr", isDirectory: true)
+            .appendingPathComponent(variant, isDirectory: true)
+    }
+
     /// `~/Library/Caches/models/<repoId>` — the layout of the MLX hub client Ember
     /// used before `HubFetch` (Caches download base + `models/<repo>`), kept so
     /// LLMs downloaded by earlier versions are still found.

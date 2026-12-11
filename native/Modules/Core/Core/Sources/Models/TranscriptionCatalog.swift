@@ -6,6 +6,8 @@ public enum TranscriptionEngine: Hashable, Sendable {
     case whisperKit
     /// GigaAM v3 via sherpa-onnx, Russian only.
     case gigaAM
+    /// Compact local recognition for English, Russian, and Ukrainian.
+    case tinyASR
 }
 
 /// A downloadable speech-to-text model.
@@ -38,9 +40,12 @@ public enum TranscriptionCatalog {
     }
 
     public static let defaultId = "openai_whisper-large-v3_turbo"
+    public static let tinyASRId = "tinyasr-en-ru-uk"
 
     /// Sorted by size, ascending.
     public static let all: [TranscriptionModelSpec] = [
+        TranscriptionModelSpec(id: tinyASRId, displayName: "tinyasr", sizeMB: 37, ramHintGB: 1,
+                               engine: .tinyASR),
         TranscriptionModelSpec(id: "gigaam-v3-rnnt", displayName: "GigaAM v3", sizeMB: 230, ramHintGB: 1,
                                engine: .gigaAM),
         TranscriptionModelSpec(id: "openai_whisper-small", displayName: "Small", sizeMB: 480, ramHintGB: 1,
@@ -53,6 +58,7 @@ public enum TranscriptionCatalog {
 
     /// Every model of `all` sits in exactly one group.
     public static let groups: [Group] = [
+        Group(titleKey: "models.group.compact", models: all.filter { $0.engine == .tinyASR }),
         Group(titleKey: "models.group.russian", models: all.filter { $0.engine == .gigaAM }),
         Group(titleKey: "models.group.multilingual", models: all.filter { $0.engine == .whisperKit })
     ]

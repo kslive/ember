@@ -1,0 +1,30 @@
+[package]
+name = "ember-asr"
+description = "Speech recognition: TinyASR subprocess and GigaAM (sherpa-onnx), model downloads, live and final passes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+
+# GigaAM: the official sherpa-onnx FFI crate, static libs of the same C library (1.13.2 / ORT 1.24.4)
+# Ember 1.7.1 links through sherpa-onnx-spm. The -sys crate must be pinned exactly (1.13.8's structs
+# grew new fields). Offline builds: SHERPA_ONNX_ARCHIVE_DIR=<dir with the v1.13.2 static archive>.
+sherpa-onnx-sys = { version = "=1.13.2", default-features = false, features = ["static"] }
+
+objc2 = { workspace = true }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSString", "NSURL", "NSDictionary", "NSValue", "NSError", "NSObject"] }
+objc2-avf-audio = { workspace = true, features = ["AVAudioBuffer", "AVAudioConverter", "AVAudioFile", "AVAudioFormat", "AVAudioSettings", "AVAudioTypes", "block2"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+libc = "0.2"
+regex = "1"
+sha2 = "0.10"
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+unicode-segmentation = "1"
+

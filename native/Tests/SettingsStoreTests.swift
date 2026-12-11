@@ -8,7 +8,7 @@ final class SettingsStoreTests: XCTestCase {
     private let touchedKeys = [
         SettingsStore.notificationsKey, SettingsStore.notifyOnStartKey,
         SettingsStore.micDeviceKey, SettingsStore.exportFolderKey,
-        SettingsStore.summaryKey, SettingsStore.whisperKey,
+        SettingsStore.summaryKey, SettingsStore.whisperKey, SettingsStore.tinyASRLanguageKey,
         SettingsStore.deferredProcessingKey
     ]
 
@@ -83,6 +83,33 @@ final class SettingsStoreTests: XCTestCase {
     func testCurrentWhisperModelIdGarbageFallsBackToDefault() {
         UserDefaults.standard.set("nonsense", forKey: SettingsStore.whisperKey)
         XCTAssertEqual(SettingsStore.currentWhisperModelId(), TranscriptionCatalog.defaultId)
+    }
+
+    func testTinyASRLanguagePersistsAndHandlesInvalidValues() {
+        UserDefaults.standard.removeObject(forKey: SettingsStore.tinyASRLanguageKey)
+        let settings = SettingsStore()
+        XCTAssertEqual(settings.tinyASRLanguage, .interface)
+
+        settings.tinyASRLanguage = .uk
+        XCTAssertEqual(UserDefaults.standard.string(forKey: SettingsStore.tinyASRLanguageKey), "uk")
+        XCTAssertEqual(SettingsStore().tinyASRLanguage, .uk)
+        XCTAssertEqual(SettingsStore.currentTinyASRLanguage(), "uk")
+
+        settings.tinyASRLanguage = .auto
+        XCTAssertNil(SettingsStore.currentTinyASRLanguage())
+
+        UserDefaults.standard.set("unsupported", forKey: SettingsStore.tinyASRLanguageKey)
+        XCTAssertEqual(SettingsStore().tinyASRLanguage, .interface)
+    }
+
+    func testTinyASRLanguageMapsInterfaceAndExplicitCodes() {
+        XCTAssertEqual(TinyASRLanguage.interface.languageCode(interfaceLanguage: .en), "en")
+        XCTAssertEqual(TinyASRLanguage.interface.languageCode(interfaceLanguage: .ru), "ru")
+        XCTAssertNil(TinyASRLanguage.interface.languageCode(interfaceLanguage: .zh))
+        XCTAssertNil(TinyASRLanguage.auto.languageCode(interfaceLanguage: .ru))
+        XCTAssertEqual(TinyASRLanguage.en.languageCode(interfaceLanguage: .ru), "en")
+        XCTAssertEqual(TinyASRLanguage.ru.languageCode(interfaceLanguage: .en), "ru")
+        XCTAssertEqual(TinyASRLanguage.uk.languageCode(interfaceLanguage: .zh), "uk")
     }
 
     func testDeferredProcessingDefaultsOff() {

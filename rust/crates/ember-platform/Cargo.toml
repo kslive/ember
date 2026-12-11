@@ -1,0 +1,31 @@
+[package]
+name = "ember-platform"
+description = "macOS platform services: build flavor, paths, NSUserDefaults, NSURLSession, main thread, OS integrations."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Build flavor. Without `prod` the crate builds the side-by-side dev flavor ("Ember RS"),
+# so a plain `cargo build`/`cargo test` can never touch the installed Ember's data.
+# `dev` is accepted for symmetry (ember-app forwards exactly one of the two).
+prod = []
+dev = []
+
+[dependencies]
+objc2 = { workspace = true }
+block2 = { workspace = true }
+dispatch2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-event-kit = { workspace = true }
+objc2-service-management = { workspace = true }
+objc2-user-notifications = { workspace = true }
+objc2-security = { workspace = true }
+libc = "0.2"
+uuid = { workspace = true }
+
+[build-dependencies]
+cc = "1"

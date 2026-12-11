@@ -1,0 +1,34 @@
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -134,7 +134,7 @@
+ }
+ 
+ MTL::Library* load_default_library(MTL::Device* device) {
+-  NS::Error* error[5];
++  NS::Error* error[6];
+   MTL::Library* lib;
+   // First try the colocated mlx.metallib
+   std::tie(lib, error[0]) = load_colocated_library(device, "mlx");
+@@ -147,6 +147,13 @@
+     return lib;
+   }
+ 
++  // PATCH(app bundle): statically linked into Contents/MacOS/<exe> -> look in
++  // Contents/Resources/mlx.metallib (non-code files may not live in MacOS/).
++  std::tie(lib, error[5]) = load_colocated_library(device, "../Resources/mlx");
++  if (lib) {
++    return lib;
++  }
++
+   // Then try default.metallib in a SwiftPM bundle if we have one
+   std::tie(lib, error[2]) = load_swiftpm_library(device, "default");
+   if (lib) {
+@@ -165,7 +172,7 @@
+   if (!lib) {
+     std::ostringstream msg;
+     msg << "Failed to load the default metallib. ";
+-    for (int i = 0; i < 5; i++) {
++    for (int i = 0; i < 6; i++) {
+       if (error[i] != nullptr) {
+         msg << error[i]->localizedDescription()->utf8String() << " ";
+       }

@@ -1,0 +1,98 @@
+[package]
+name = "ember-app"
+description = "Ember macOS app (Rust port of Ember 1.7.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ember"
+path = "src/main.rs"
+
+[features]
+# `prod` = the real Ember identity (com.kslff.ember); default = dev flavor "Ember RS".
+prod = ["ember-platform/prod"]
+dev = ["ember-platform/dev"]
+
+[dependencies]
+ember-platform = { workspace = true }
+ember-core = { workspace = true }
+ember-store = { workspace = true }
+ember-audio = { workspace = true }
+ember-asr = { workspace = true }
+ember-mlx = { workspace = true }
+ember-llm = { workspace = true }
+ember-summary = { workspace = true }
+ember-updater = { workspace = true }
+ember-ui = { workspace = true }
+ember-design = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+serde_json = { workspace = true }
+block2 = { workspace = true }
+
+[dev-dependencies]
+objc2-core-foundation = { workspace = true }
+
+# Flow tests and the headless end-to-end run drive the model on the real main thread (GCD main
+# queue pumped via CFRunLoop), so they own `main` instead of the libtest harness.
+[[test]]
+name = "flows"
+harness = false
+
+[[test]]
+name = "e2e_headless"
+harness = false
+
+[[test]]
+name = "settings_clicks"
+harness = false
+
+[[test]]
+name = "editor_bridge"
+harness = false
+
+[[test]]
+name = "click_through"
+harness = false
+
+[[test]]
+name = "resize_identity"
+harness = false
+
+[[test]]
+name = "overlay_focus"
+harness = false
+
+[[test]]
+name = "meeting_popover"
+harness = false
+
+[[test]]
+name = "meeting_open_bench"
+harness = false
+
+[[test]]
+name = "meeting_generating"
+harness = false
+
+[[test]]
+name = "whats_new_showcase"
+harness = false
+
+[[test]]
+name = "offscreen_park"
+harness = false
+
+[[test]]
+name = "settings_mcp"
+harness = false
+
+[[test]]
+name = "first_launch_ota"
+harness = false

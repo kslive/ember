@@ -1,0 +1,965 @@
+{
+  "facts" : [
+    [
+      "- [Задача] Собеседник 1 оценил задачу в шесть с половиной дней\n- [Решение] бэк-офис должен ходить только на прод",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    [
+      "- [Факт] 80 процентов готово уже\n- [Факт] 6,5 дней\n- tag [only]\n- [x]\n- готово 80 тарифы точнее",
+      "- tag [only]\n- [x]",
+      "- tag [only]\n- [x]",
+      "- tag [only]\n- [x]",
+      "- tag [only]\n- [x]",
+      "- tag [only]\n- [x]",
+      "- tag [only]\n- [x]"
+    ],
+    [
+      "",
+      "",
+      "- Me said 100% done in 3.5 hours\n- release v2 in room 42B soon",
+      "",
+      "",
+      "",
+      ""
+    ]
+  ],
+  "language_codes" : [
+    "Russian",
+    "English",
+    "English",
+    "Russian",
+    "English",
+    "English"
+  ],
+  "markdown" : [
+    {
+      "clean" : [
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+        "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки."
+      ],
+      "dedupe_sections" : "# Релиз 1.3: перенос на 15 октября\n\n> [!tip] Обсудили сроки.",
+      "extract_title" : "Релиз 1.3: перенос на 15 октября",
+      "title" : "Релиз 1.3: перенос на 15 октября",
+      "tldr_title" : "Обсудили сроки"
+    },
+    {
+      "clean" : [
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь."
+      ],
+      "dedupe_sections" : "# Анализ встречи\n\n> [!tip] Договорились перенести релиз на октябрь.",
+      "extract_title" : "Анализ встречи",
+      "title" : "Договорились перенести релиз на октябрь",
+      "tldr_title" : "Договорились перенести релиз на октябрь"
+    },
+    {
+      "clean" : [
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+        "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x"
+      ],
+      "dedupe_sections" : "> [!tip] Запустили новый сайт и обсудили метрики.\n## Решения\n- x",
+      "extract_title" : null,
+      "title" : "Запустили новый сайт и обсудили метрики",
+      "tldr_title" : "Запустили новый сайт и обсудили метрики"
+    },
+    {
+      "clean" : [
+        "## Решения\n- x",
+        "## Решения\n- x",
+        "## Решения\n- x",
+        "## Решения\n- x",
+        "## Решения\n- x",
+        "## Решения\n- x",
+        "## Решения\n- x"
+      ],
+      "dedupe_sections" : "## Решения\n- x",
+      "extract_title" : null,
+      "title" : null,
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+        "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь."
+      ],
+      "dedupe_sections" : "# Встреча прошла успешно\n\n> [!tip] Договорились перенести релиз на октябрь.",
+      "extract_title" : "Встреча прошла успешно",
+      "title" : "Договорились перенести релиз на октябрь",
+      "tldr_title" : "Договорились перенести релиз на октябрь"
+    },
+    {
+      "clean" : [
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody",
+        "#  *\"Тема\"*  \nbody"
+      ],
+      "dedupe_sections" : "#  *\"Тема\"*  \nbody",
+      "extract_title" : "Тема",
+      "title" : "Тема",
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+        "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё."
+      ],
+      "dedupe_sections" : "# Совещание\n\n> [!TIP] TL;DR: Запустили оплату по подписке! Потом ещё.",
+      "extract_title" : "Совещание",
+      "title" : "Запустили оплату по подписке",
+      "tldr_title" : "Запустили оплату по подписке"
+    },
+    {
+      "clean" : [
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+        "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more"
+      ],
+      "dedupe_sections" : "# Meeting\n\n> [!tip] tl;dr — Shipped the new billing flow... and more",
+      "extract_title" : "Meeting",
+      "title" : "Shipped the new billing flow",
+      "tldr_title" : "Shipped the new billing flow"
+    },
+    {
+      "clean" : [
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ...",
+        "# Meeting.\n\n> [!tip] ..."
+      ],
+      "dedupe_sections" : "# Meeting.\n\n> [!tip] ...",
+      "extract_title" : "Meeting.",
+      "title" : "...",
+      "tldr_title" : "..."
+    },
+    {
+      "clean" : [
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp",
+        "# Заголовок с nbsp"
+      ],
+      "dedupe_sections" : "# Заголовок с nbsp",
+      "extract_title" : null,
+      "title" : null,
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "# ́combining\n# Second",
+        "# ́combining\n# Second",
+        "# ́combining\n# Second",
+        "# ́combining\n# Second",
+        "# ́combining\n# Second",
+        "# ́combining\n# Second",
+        "# ́combining\n# Second"
+      ],
+      "dedupe_sections" : "# ́combining\n# Second",
+      "extract_title" : "Second",
+      "title" : "Second",
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "# Indented title",
+        "# Indented title",
+        "# Indented title",
+        "# Indented title",
+        "# Indented title",
+        "# Indented title",
+        "# Indented title"
+      ],
+      "dedupe_sections" : "# Indented title",
+      "extract_title" : "Indented title",
+      "title" : "Indented title",
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+        "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять"
+      ],
+      "dedupe_sections" : "# Текущее состояние проекта\n> [!tip] Итоги: один два три четыре пять шесть семь восемь девять десять",
+      "extract_title" : "Текущее состояние проекта",
+      "title" : "Итоги: один два три четыре пять шесть семь",
+      "tldr_title" : "Итоги: один два три четыре пять шесть семь"
+    },
+    {
+      "clean" : [
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+        "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext"
+      ],
+      "dedupe_sections" : "# Title\n## Section A\n- Один пункт.\n- Второй пункт!\n> [!tip] tip\n## Last\ntext",
+      "extract_title" : "Title",
+      "title" : "Title",
+      "tldr_title" : "tip"
+    },
+    {
+      "clean" : [
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+        "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c"
+      ],
+      "dedupe_sections" : "# T\n## A\n- [x] Готово: задача\n## B\n- \n- -\n# Next H1\n## C\n- c",
+      "extract_title" : "T",
+      "title" : "T",
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "## Only\n- x",
+        "## Only\n- x",
+        "## Only\n- x",
+        "## Only\n- x",
+        "## Only\n- x",
+        "## Only\n- x",
+        "## Only\n- x"
+      ],
+      "dedupe_sections" : "## Only\n- x",
+      "extract_title" : null,
+      "title" : null,
+      "tldr_title" : null
+    },
+    {
+      "clean" : [
+        "- é",
+        "- é",
+        "- é",
+        "- é",
+        "- é",
+        "- é",
+        "- é"
+      ],
+      "dedupe_sections" : "- é",
+      "extract_title" : null,
+      "title" : null,
+      "tldr_title" : null
+    }
+  ],
+  "merge" : [
+    [
+      [
+        "sys early",
+        "system"
+      ],
+      [
+        "mic late",
+        "mic"
+      ]
+    ],
+    [
+      [
+        "Если взять Ниндзи Гайден 4 который вышел в 2025 году",
+        "system"
+      ]
+    ],
+    [
+      [
+        "раз два три",
+        "mic"
+      ],
+      [
+        "раз два три",
+        "mic"
+      ],
+      [
+        "раз два три",
+        "system"
+      ]
+    ],
+    [
+      [
+        "раз два три",
+        "system"
+      ]
+    ],
+    [
+      [
+        "one two three four five six",
+        "system"
+      ]
+    ],
+    [
+      [
+        "z sys",
+        "system"
+      ],
+      [
+        "y sys",
+        "system"
+      ],
+      [
+        "b same start",
+        "mic"
+      ],
+      [
+        "a same start",
+        "mic"
+      ]
+    ],
+    [
+      [
+        "кафé ресторан бар клуб театр музей",
+        "system"
+      ]
+    ]
+  ],
+  "slugs" : [
+    "standard",
+    "протокол-встречи",
+    "meeting-notes",
+    "template",
+    "template",
+    "café-ünïcode",
+    "1-1-встреча",
+    "日本語-テスト",
+    "été"
+  ],
+  "strings" : [
+    {
+      "content_tokens" : [
+        "привет",
+        "мир"
+      ],
+      "count" : 12,
+      "extract_title" : "Привет, мир!",
+      "lowercased" : "привет, мир!",
+      "normalize_bullet" : "привет мир",
+      "slug" : "привет-мир",
+      "strip_speaker" : "Привет, мир!",
+      "tokenize_ordered" : [
+        "привет",
+        "мир"
+      ],
+      "trim_ws" : "Привет, мир!",
+      "trim_wsnl" : "Привет, мир!"
+    },
+    {
+      "content_tokens" : [
+        "звук",
+        "сцены"
+      ],
+      "count" : 12,
+      "extract_title" : "звук сцены",
+      "lowercased" : "*звук сцены*",
+      "normalize_bullet" : "звук сцены",
+      "slug" : "звук-сцены",
+      "strip_speaker" : "*звук сцены*",
+      "tokenize_ordered" : [
+        "звук",
+        "сцены"
+      ],
+      "trim_ws" : "*звук сцены*",
+      "trim_wsnl" : "*звук сцены*"
+    },
+    {
+      "content_tokens" : [
+        "hello",
+        "hello"
+      ],
+      "count" : 11,
+      "extract_title" : "Hello HELLO",
+      "lowercased" : "hello hello",
+      "normalize_bullet" : "hello hello",
+      "slug" : "hello-hello",
+      "strip_speaker" : "Hello HELLO",
+      "tokenize_ordered" : [
+        "hello",
+        "hello"
+      ],
+      "trim_ws" : "Hello HELLO",
+      "trim_wsnl" : "Hello HELLO"
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 8,
+      "extract_title" : "...",
+      "lowercased" : "   ...  ",
+      "normalize_bullet" : "",
+      "slug" : "template",
+      "strip_speaker" : "...",
+      "tokenize_ordered" : [
+
+      ],
+      "trim_ws" : "...",
+      "trim_wsnl" : "..."
+    },
+    {
+      "content_tokens" : [
+        "привет",
+        "mir"
+      ],
+      "count" : 10,
+      "extract_title" : "привет mir",
+      "lowercased" : "привет mir",
+      "normalize_bullet" : "привет mir",
+      "slug" : "привет-mir",
+      "strip_speaker" : "привет mir",
+      "tokenize_ordered" : [
+        "привет",
+        "mir"
+      ],
+      "trim_ws" : "привет mir",
+      "trim_wsnl" : "привет mir"
+    },
+    {
+      "content_tokens" : [
+        "οδοσ",
+        "σοφοσ"
+      ],
+      "count" : 10,
+      "extract_title" : "ΟΔΟΣ ΣΟΦΟΣ",
+      "lowercased" : "οδοσ σοφοσ",
+      "normalize_bullet" : "οδοσ σοφοσ",
+      "slug" : "οδοσ-σοφοσ",
+      "strip_speaker" : "ΟΔΟΣ ΣΟΦΟΣ",
+      "tokenize_ordered" : [
+        "οδοσ",
+        "σοφοσ"
+      ],
+      "trim_ws" : "ΟΔΟΣ ΣΟΦΟΣ",
+      "trim_wsnl" : "ΟΔΟΣ ΣΟΦΟΣ"
+    },
+    {
+      "content_tokens" : [
+        "i̇stanbul",
+        "i̇zmir"
+      ],
+      "count" : 14,
+      "extract_title" : "İstanbul İzmir",
+      "lowercased" : "i̇stanbul i̇zmir",
+      "normalize_bullet" : "i̇stanbul i̇zmir",
+      "slug" : "i̇stanbul-i̇zmir",
+      "strip_speaker" : "İstanbul İzmir",
+      "tokenize_ordered" : [
+        "i̇stanbul",
+        "i̇zmir"
+      ],
+      "trim_ws" : "İstanbul İzmir",
+      "trim_wsnl" : "İstanbul İzmir"
+    },
+    {
+      "content_tokens" : [
+        "straße",
+        "strasse"
+      ],
+      "count" : 14,
+      "extract_title" : "Straße STRASSE",
+      "lowercased" : "straße strasse",
+      "normalize_bullet" : "straße strasse",
+      "slug" : "straße-strasse",
+      "strip_speaker" : "Straße STRASSE",
+      "tokenize_ordered" : [
+        "straße",
+        "strasse"
+      ],
+      "trim_ws" : "Straße STRASSE",
+      "trim_wsnl" : "Straße STRASSE"
+    },
+    {
+      "content_tokens" : [
+        "été",
+        "café"
+      ],
+      "count" : 8,
+      "extract_title" : "été café",
+      "lowercased" : "été café",
+      "normalize_bullet" : "été café",
+      "slug" : "été-café",
+      "strip_speaker" : "été café",
+      "tokenize_ordered" : [
+        "été",
+        "café"
+      ],
+      "trim_ws" : "été café",
+      "trim_wsnl" : "été café"
+    },
+    {
+      "content_tokens" : [
+        "１２３"
+      ],
+      "count" : 10,
+      "extract_title" : "１２３ x² ½ ٣",
+      "lowercased" : "１２３ x² ½ ٣",
+      "normalize_bullet" : "１２３ x² ½ ٣",
+      "slug" : "１２３-x²-½-٣",
+      "strip_speaker" : "１２３ x² ½ ٣",
+      "tokenize_ordered" : [
+        "１２３",
+        "x²",
+        "½",
+        "٣"
+      ],
+      "trim_ws" : "１２３ x² ½ ٣",
+      "trim_wsnl" : "１２３ x² ½ ٣"
+    },
+    {
+      "content_tokens" : [
+        "नमस्ते",
+        "दुनिया"
+      ],
+      "count" : 7,
+      "extract_title" : "नमस्ते दुनिया",
+      "lowercased" : "नमस्ते दुनिया",
+      "normalize_bullet" : "नमस्ते दुनिया",
+      "slug" : "नमस्ते-दुनिया",
+      "strip_speaker" : "नमस्ते दुनिया",
+      "tokenize_ordered" : [
+        "नमस्ते",
+        "दुनिया"
+      ],
+      "trim_ws" : "नमस्ते दुनिया",
+      "trim_wsnl" : "नमस्ते दुनिया"
+    },
+    {
+      "content_tokens" : [
+        "emoji",
+        "test",
+        "flag"
+      ],
+      "count" : 19,
+      "extract_title" : "emoji 👍🏽 test 🇷🇺 flag",
+      "lowercased" : "emoji 👍🏽 test 🇷🇺 flag",
+      "normalize_bullet" : "emoji test flag",
+      "slug" : "emoji-test-flag",
+      "strip_speaker" : "emoji 👍🏽 test 🇷🇺 flag",
+      "tokenize_ordered" : [
+        "emoji",
+        "test",
+        "flag"
+      ],
+      "trim_ws" : "emoji 👍🏽 test 🇷🇺 flag",
+      "trim_wsnl" : "emoji 👍🏽 test 🇷🇺 flag"
+    },
+    {
+      "content_tokens" : [
+        "tab",
+        "sep",
+        "nbsp"
+      ],
+      "count" : 15,
+      "extract_title" : "tab\tsep nbsp em",
+      "lowercased" : "tab\tsep nbsp em",
+      "normalize_bullet" : "tab sep nbsp em",
+      "slug" : "tab-sep-nbsp-em",
+      "strip_speaker" : "tab\tsep nbsp em",
+      "tokenize_ordered" : [
+        "tab",
+        "sep",
+        "nbsp",
+        "em"
+      ],
+      "trim_ws" : "tab\tsep nbsp em",
+      "trim_wsnl" : "tab\tsep nbsp em"
+    },
+    {
+      "content_tokens" : [
+        "line",
+        "break",
+        "sep"
+      ],
+      "count" : 14,
+      "extract_title" : "line\r",
+      "lowercased" : "line\r\nbreak sep",
+      "normalize_bullet" : "line break sep",
+      "slug" : "line-break-sep",
+      "strip_speaker" : "line\r\nbreak sep",
+      "tokenize_ordered" : [
+        "line",
+        "break",
+        "sep"
+      ],
+      "trim_ws" : "line\r\nbreak sep",
+      "trim_wsnl" : "line\r\nbreak sep"
+    },
+    {
+      "content_tokens" : [
+        "ﬁne",
+        "ﬂow"
+      ],
+      "count" : 11,
+      "extract_title" : "ﬁne ﬂow Ǆ ǅ",
+      "lowercased" : "ﬁne ﬂow ǆ ǆ",
+      "normalize_bullet" : "ﬁne ﬂow ǆ ǆ",
+      "slug" : "ﬁne-ﬂow-ǆ-ǆ",
+      "strip_speaker" : "ﬁne ﬂow Ǆ ǅ",
+      "tokenize_ordered" : [
+        "ﬁne",
+        "ﬂow",
+        "ǆ",
+        "ǆ"
+      ],
+      "trim_ws" : "ﬁne ﬂow Ǆ ǅ",
+      "trim_wsnl" : "ﬁne ﬂow Ǆ ǅ"
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 13,
+      "extract_title" : "a-b_c.d,e;f:g",
+      "lowercased" : "a-b_c.d,e;f:g",
+      "normalize_bullet" : "a b c d e f g",
+      "slug" : "a-b-c-d-e-f-g",
+      "strip_speaker" : "a-b_c.d,e;f:g",
+      "tokenize_ordered" : [
+        "a",
+        "b",
+        "c",
+        "d",
+        "e",
+        "f",
+        "g"
+      ],
+      "trim_ws" : "a-b_c.d,e;f:g",
+      "trim_wsnl" : "a-b_c.d,e;f:g"
+    },
+    {
+      "content_tokens" : [
+        "ёжик",
+        "ёлка"
+      ],
+      "count" : 14,
+      "extract_title" : "Ёжик и ёлка ЁЖ",
+      "lowercased" : "ёжик и ёлка ёж",
+      "normalize_bullet" : "ёжик и ёлка ёж",
+      "slug" : "ёжик-и-ёлка-ёж",
+      "strip_speaker" : "Ёжик и ёлка ЁЖ",
+      "tokenize_ordered" : [
+        "ёжик",
+        "и",
+        "ёлка",
+        "ёж"
+      ],
+      "trim_ws" : "Ёжик и ёлка ЁЖ",
+      "trim_wsnl" : "Ёжик и ёлка ЁЖ"
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 6,
+      "extract_title" : "Ⅻ ⅻ ①②",
+      "lowercased" : "ⅻ ⅻ ①②",
+      "normalize_bullet" : "ⅻ ⅻ ①②",
+      "slug" : "ⅻ-ⅻ-①②",
+      "strip_speaker" : "Ⅻ ⅻ ①②",
+      "tokenize_ordered" : [
+        "ⅻ",
+        "ⅻ",
+        "①②"
+      ],
+      "trim_ws" : "Ⅻ ⅻ ①②",
+      "trim_wsnl" : "Ⅻ ⅻ ①②"
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 0,
+      "extract_title" : null,
+      "lowercased" : "",
+      "normalize_bullet" : "",
+      "slug" : "template",
+      "strip_speaker" : "",
+      "tokenize_ordered" : [
+
+      ],
+      "trim_ws" : "",
+      "trim_wsnl" : ""
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 1,
+      "extract_title" : null,
+      "lowercased" : " ",
+      "normalize_bullet" : "",
+      "slug" : "template",
+      "strip_speaker" : "",
+      "tokenize_ordered" : [
+
+      ],
+      "trim_ws" : "",
+      "trim_wsnl" : ""
+    },
+    {
+      "content_tokens" : [
+
+      ],
+      "count" : 1,
+      "extract_title" : "x",
+      "lowercased" : "x",
+      "normalize_bullet" : "x",
+      "slug" : "x",
+      "strip_speaker" : "x",
+      "tokenize_ordered" : [
+        "x"
+      ],
+      "trim_ws" : "x",
+      "trim_wsnl" : "x"
+    }
+  ],
+  "templates" : [
+    {
+      "parse" : [
+        "My Template",
+        "A short note",
+        "Body line one.\nBody line two."
+      ],
+      "strip_front_matter" : "Body line one.\nBody line two."
+    },
+    {
+      "parse" : [
+        "fb",
+        "",
+        "Just a body, no header."
+      ],
+      "strip_front_matter" : "Just a body, no header."
+    },
+    {
+      "parse" : [
+        "Spaced",
+        "",
+        "body"
+      ],
+      "strip_front_matter" : "body"
+    },
+    {
+      "parse" : [
+        "fb",
+        "",
+        "---\nname: Unclosed"
+      ],
+      "strip_front_matter" : "---\nname: Unclosed\n"
+    },
+    {
+      "parse" : [
+        "fb",
+        "",
+        "---\r\nname: CRLF\r\n---\r\nbody"
+      ],
+      "strip_front_matter" : "---\r\nname: CRLF\r\n---\r\nbody"
+    },
+    {
+      "parse" : [
+        "a: b",
+        "",
+        "---\nbody with dashes\n---"
+      ],
+      "strip_front_matter" : "---\nbody with dashes\n---"
+    }
+  ],
+  "titles" : [
+    "Планёрка по релизу.md",
+    "a-b-c-d-.md",
+    "23-26.md",
+    "line-break-tab.md",
+    "-quoted- -x--y.md",
+    "ДлинныйЗаголовокДлинныйЗаголовокДлинныйЗаголовокДлинныйЗаголовокДлинныйЗаголовокДлинныйЗаголовокДлин.md",
+    "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.md"
+  ],
+  "transcripts" : [
+    {
+      "key_numbers" : [
+        "Собеседник 1",
+        "точнее 6,5",
+        "Собеседник 2",
+        "это 0,5 дня",
+        "еще 80 процентов"
+      ],
+      "key_numbers_cap3" : [
+        "Собеседник 1",
+        "точнее 6,5",
+        "Собеседник 2"
+      ],
+      "roster" : [
+        "Я",
+        "Собеседник 1",
+        "Собеседник 2"
+      ]
+    },
+    {
+      "key_numbers" : [
+        "00",
+        "01"
+      ],
+      "key_numbers_cap3" : [
+        "00",
+        "01"
+      ],
+      "roster" : [
+        "Я"
+      ]
+    },
+    {
+      "key_numbers" : [
+        "100% done",
+        "3.5 hours",
+        "2 release",
+        "ROOM 42",
+        "МЕНЯ 15 ЧЕЛОВЕК",
+        "times ١٢٣ arabic",
+        "and ５ fullwidth",
+        "K 5 ſ",
+        "7 long"
+      ],
+      "key_numbers_cap3" : [
+        "100% done",
+        "3.5 hours",
+        "2 release"
+      ],
+      "roster" : [
+        "Me",
+        "x",
+        "K"
+      ]
+    },
+    {
+      "key_numbers" : [
+
+      ],
+      "key_numbers_cap3" : [
+
+      ],
+      "roster" : [
+        "Я",
+        "Собеседник"
+      ]
+    },
+    {
+      "key_numbers" : [
+
+      ],
+      "key_numbers_cap3" : [
+
+      ],
+      "roster" : [
+        "Я",
+        "я",
+        "Я́"
+      ]
+    },
+    {
+      "key_numbers" : [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "6",
+        "7",
+        "8",
+        "9",
+        "10",
+        "11",
+        "12",
+        "13",
+        "14",
+        "15",
+        "16",
+        "17",
+        "18",
+        "19",
+        "20"
+      ],
+      "key_numbers_cap3" : [
+        "1",
+        "2",
+        "3"
+      ],
+      "roster" : [
+
+      ]
+    },
+    {
+      "key_numbers" : [
+
+      ],
+      "key_numbers_cap3" : [
+
+      ],
+      "roster" : [
+
+      ]
+    }
+  ]
+}

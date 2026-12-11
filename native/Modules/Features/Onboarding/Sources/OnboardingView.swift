@@ -267,7 +267,7 @@ public struct OnboardingView: View {
         }
     }
 
-    /// Finishes onboarding. The selected Whisper model is required to be ready
+    /// Finishes onboarding. The selected transcription model is required to be ready
     /// (the footer gates this); the summary model downloads in the background.
     private func finishOnboarding() {
         let s = settings.summaryModelId
@@ -293,9 +293,7 @@ public struct OnboardingView: View {
         TranscriptionCatalog.groups.map { g in
             CardGroup(title: locale.t(g.titleKey), cards: g.models.map { m in
                 CardVM(id: m.id, name: m.displayName,
-                       desc: m.engine == .gigaAM
-                           ? locale.t("model.gigaam.desc") + " · " + locale.t("model.ramHint", ["g": "\(m.ramHintGB)"])
-                           : locale.t("model.ramHint", ["g": "\(m.ramHintGB)"]),
+                       desc: locale.transcriptionModelDescription(m),
                        meta: "\(m.sizeMB) \(sizeUnit)", badge: badgeText(m.badge), sizeMB: m.sizeMB)
             })
         }

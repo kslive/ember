@@ -1,0 +1,17 @@
+--- a/mlx/backend/metal/CMakeLists.txt
++++ b/mlx/backend/metal/CMakeLists.txt
+@@ -11,10 +11,10 @@
+   get_filename_component(SRC_NAME ${SRC_FILE} NAME)
+   add_custom_command(
+     OUTPUT jit/${SRC_NAME}.cpp
+-    COMMAND
+-      bash ${CMAKE_CURRENT_SOURCE_DIR}/make_compiled_preamble.sh
+-      ${CMAKE_CURRENT_BINARY_DIR}/jit ${CMAKE_C_COMPILER} ${PROJECT_SOURCE_DIR}
+-      ${SRC_FILE}
++    # PATCH(no Metal compiler): use mlx-swift's pre-generated JIT sources.
++    COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/jit
++    COMMAND ${CMAKE_COMMAND} -E copy ${MLX_PREGENERATED_JIT_DIR}/${SRC_NAME}.cpp
++            ${CMAKE_CURRENT_BINARY_DIR}/jit/${SRC_NAME}.cpp
+     DEPENDS make_compiled_preamble.sh kernels/${SRC_FILE}.h ${ARGN})
+   add_custom_target(${SRC_NAME} DEPENDS jit/${SRC_NAME}.cpp)
+   add_dependencies(mlx ${SRC_NAME})

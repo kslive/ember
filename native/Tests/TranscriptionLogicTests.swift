@@ -96,7 +96,91 @@ final class TranscriptionLogicTests: XCTestCase {
         XCTAssertEqual(TranscriptionCatalog.engine(for: "gigaam-v3-rnnt"), .gigaAM)
         XCTAssertEqual(TranscriptionCatalog.engine(for: "openai_whisper-large-v3_turbo"), .whisperKit)
         XCTAssertEqual(TranscriptionCatalog.engine(for: "unknown-id"), .whisperKit)
+        XCTAssertEqual(TranscriptionCatalog.engine(for: TranscriptionCatalog.tinyASRId), .tinyASR)
         XCTAssertEqual(GigaAMFiles.names.count, 4)
+    }
+
+    func testTinyASRPreservesUtterancesAndWordTiming() throws {
+        let json = """
+        [{"text":"Привет","start":-0.1,"end":0.1},{"text":",","start":0.1,"end":0.1,"join":true},{"text":"мир!","start":0.2,"end":0.5}]
+        []
+        [{"text":"Далі.","start":1.0,"end":2.1}]
+        """
+        let segments = try TinyASR.segments(from: Data(json.utf8), meetingId: "meeting", duration: 2)
+        XCTAssertEqual(segments.map(\.text), ["Привет, мир!", "Далі."])
+        XCTAssertEqual(segments.map(\.meetingId), ["meeting", "meeting"])
+        XCTAssertEqual(segments.map(\.startSeconds), [0, 1])
+        XCTAssertEqual(segments.map(\.endSeconds), [0.5, 2])
+    }
+
+    func testTinyASRStreamUpdatesPartialBeforeCommit() throws {
+        let json = """
+        [{"type":"partial","open":[{"text":"Добрый","start":0.1,"end":0.2}],"tail":[{"text":"день","start":0.2,"end":0.4}]},
+         {"type":"commit","words":[{"text":"Добрый","start":0.1,"end":0.2},{"text":"день.","start":0.2,"end":0.4}]},
+         {"type":"partial","open":[],"tail":[]}]
+        """
+        let events = try TinyASR.liveUpdates(from: Data(json.utf8), meetingId: "meeting", duration: 0.6)
+        XCTAssertEqual(events.count, 3)
+        XCTAssertEqual(events[0].partial?.text, "Добрый день")
+        XCTAssertTrue(events[0].committed.isEmpty)
+        XCTAssertEqual(events[1].committed.map(\.text), ["Добрый день."])
+        XCTAssertNil(events[1].partial)
+        XCTAssertNil(events[2].partial)
+    }
+
+    func testTinyASRPCMFrameUsesLittleEndianAndClampsInvalidSamples() {
+        let packet = TinyASRLiveStream.pcmFrame([0, 1, -2, .nan])
+        XCTAssertEqual(Array(packet), [4, 0, 0, 0, 0, 0, 255, 127, 1, 128, 0, 0])
+    }
+
+    func testTinyASRStreamReadsSmallReplyBeforePipeCloses() async throws {
+        let stream = try TinyASRLiveStream(executable: URL(fileURLWithPath: "/bin/sh"),
+                                          arguments: ["-c", "printf '[]\n'; IFS= read -r line"],
+                                          meetingId: "test")
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { stream.stop() }
+        }
+        defer {
+            timeout.cancel()
+            stream.stop()
+        }
+        let updates = try await stream.push([0])
+        XCTAssertTrue(updates.isEmpty)
+    }
+
+    func testTinyASRUpdateReusesOnlyVerifiedCachedWeights() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = temp.appendingPathComponent("cache")
+        let stage = temp.appendingPathComponent("stage")
+        try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stage, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let bytes = Data("abc".utf8)
+        let asset = TinyASR.Asset(url: URL(fileURLWithPath: "/unused"), name: "test.tzf", sha256: "",
+                                  installedBytes: 3,
+                                  installedSHA256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                                  unpack: true)
+        let source = cache.appendingPathComponent(asset.name)
+        try Data("bad".utf8).write(to: source)
+        XCTAssertFalse(try TinyASR.reuseVerified(asset, from: cache, in: stage))
+        try bytes.write(to: source)
+        XCTAssertTrue(try TinyASR.reuseVerified(asset, from: cache, in: stage))
+        XCTAssertEqual(try Data(contentsOf: stage.appendingPathComponent(asset.name)), bytes)
+    }
+
+    func testTinyASRDownloadRejectsMismatchedChecksum() throws {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: temp) }
+        let downloaded = temp.appendingPathComponent("download")
+        try Data("invalid".utf8).write(to: downloaded)
+        let asset = try XCTUnwrap(TinyASR.assets.first)
+        XCTAssertThrowsError(try TinyASR.prepare(asset, file: downloaded, in: temp))
+        XCTAssertFalse(fm.fileExists(atPath: temp.appendingPathComponent(asset.name).path))
+        XCTAssertFalse(TinyASR.installed(in: temp))
     }
 
     func testGigaChunksShortAudioSingleChunk() {

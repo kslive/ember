@@ -1,17 +1,32 @@
 import Combine
 import Foundation
 
+public enum TinyASRLanguage: String, Codable, CaseIterable, Sendable {
+    case interface, auto, en, ru, uk
+
+    public func languageCode(interfaceLanguage: AppLanguage) -> String? {
+        switch self {
+        case .interface:
+            return interfaceLanguage == .en || interfaceLanguage == .ru ? interfaceLanguage.rawValue : nil
+        case .auto:
+            return nil
+        case .en, .ru, .uk:
+            return rawValue
+        }
+    }
+}
+
 /// User preferences persisted in UserDefaults. The chosen model ids are also
 /// read directly (by key) from the recording pipeline.
 @MainActor
 public final class SettingsStore: ObservableObject {
     public static let summaryKey = "ember.summaryModel"
     public static let whisperKey = "ember.whisperModel"
+    public static let tinyASRLanguageKey = "ember.tinyASRLanguage"
     public static let autoSummaryKey = "ember.autoSummary"
     public static let notificationsKey = "ember.notifications"
     public static let notifyOnStartKey = "ember.notifyOnStart"
     public static let exportFolderKey = "ember.exportFolder"
-    public static let exportFolderBookmarkKey = "ember.exportFolder.bookmark"
     public static let micDeviceKey = "ember.micDevice"
     public static let systemDeviceKey = "ember.systemDevice"
     public static let deferredProcessingKey = "ember.deferredProcessing"
@@ -31,6 +46,10 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(whisperModelId, forKey: Self.whisperKey) }
     }
 
+    @Published public var tinyASRLanguage: TinyASRLanguage {
+        didSet { UserDefaults.standard.set(tinyASRLanguage.rawValue, forKey: Self.tinyASRLanguageKey) }
+    }
+
     @Published public var calendarTitlesEnabled: Bool {
         didSet { UserDefaults.standard.set(calendarTitlesEnabled, forKey: Self.calendarTitlesKey) }
     }
@@ -48,8 +67,7 @@ public final class SettingsStore: ObservableObject {
         didSet { UserDefaults.standard.set(notifyOnStart, forKey: Self.notifyOnStartKey) }
     }
 
-    /// Folder where exported meeting `.md` summaries are written. Change it via
-    /// `setExportFolder(_:)` so the sandbox grant survives relaunch.
+    /// Folder where exported meeting `.md` summaries are written.
     @Published public var exportFolderPath: String {
         didSet { UserDefaults.standard.set(exportFolderPath, forKey: Self.exportFolderKey) }
     }
@@ -100,10 +118,10 @@ public final class SettingsStore: ObservableObject {
     public init() {
         summaryModelId = UserDefaults.standard.string(forKey: Self.summaryKey) ?? SummaryCatalog.defaultId
         whisperModelId = UserDefaults.standard.string(forKey: Self.whisperKey) ?? TranscriptionCatalog.defaultId
+        tinyASRLanguage = Self.storedTinyASRLanguage
         autoSummary = (UserDefaults.standard.object(forKey: Self.autoSummaryKey) as? Bool) ?? true
         notificationsEnabled = (UserDefaults.standard.object(forKey: Self.notificationsKey) as? Bool) ?? true
         notifyOnStart = (UserDefaults.standard.object(forKey: Self.notifyOnStartKey) as? Bool) ?? true
-        _ = Self.exportFolderAccess
         exportFolderPath = UserDefaults.standard.string(forKey: Self.exportFolderKey) ?? Self.defaultExportFolder()
         preferredMicUID = UserDefaults.standard.string(forKey: Self.micDeviceKey) ?? ""
         preferredSystemUID = UserDefaults.standard.string(forKey: Self.systemDeviceKey) ?? ""
@@ -151,6 +169,15 @@ public final class SettingsStore: ObservableObject {
     public static func currentWhisperModelId() -> String {
         let stored = UserDefaults.standard.string(forKey: whisperKey) ?? TranscriptionCatalog.defaultId
         return TranscriptionCatalog.spec(for: stored) != nil ? stored : TranscriptionCatalog.defaultId
+    }
+
+    /// The TinyASR language code, with nil selecting automatic detection.
+    public static func currentTinyASRLanguage() -> String? {
+        storedTinyASRLanguage.languageCode(interfaceLanguage: AppLanguage.current)
+    }
+
+    private static var storedTinyASRLanguage: TinyASRLanguage {
+        UserDefaults.standard.string(forKey: tinyASRLanguageKey).flatMap(TinyASRLanguage.init(rawValue:)) ?? .interface
     }
 
     public static func notificationsOn() -> Bool {
@@ -208,31 +235,7 @@ public final class SettingsStore: ObservableObject {
 
     /// Chosen export folder (falls back to ~/Documents/Ember).
     public static func exportFolder() -> String {
-        _ = exportFolderAccess
         let v = UserDefaults.standard.string(forKey: exportFolderKey) ?? ""
         return v.isEmpty ? defaultExportFolder() : v
-    }
-
-    /// Persists a user-picked export folder. Under App Sandbox an NSOpenPanel grant
-    /// lasts only until quit; the security-scoped bookmark restores it on later launches.
-    public func setExportFolder(_ url: URL) {
-        UserDefaults.standard.set(Self.securityScopedBookmark(for: url), forKey: Self.exportFolderBookmarkKey)
-        exportFolderPath = url.path
-    }
-
-    /// Sandbox access to the previously picked export folder: reopened once per launch
-    /// from its bookmark and held until quit (nil = never picked or unresolvable).
-    private static let exportFolderAccess: URL? = {
-        guard let data = UserDefaults.standard.data(forKey: exportFolderBookmarkKey) else { return nil }
-        var stale = false
-        guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope,
-                                 relativeTo: nil, bookmarkDataIsStale: &stale),
-              url.startAccessingSecurityScopedResource() else { return nil }
-        if stale { UserDefaults.standard.set(securityScopedBookmark(for: url), forKey: exportFolderBookmarkKey) }
-        return url
-    }()
-
-    private static func securityScopedBookmark(for url: URL) -> Data? {
-        try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 }

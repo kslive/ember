@@ -1,0 +1,6 @@
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.4"
+LIBCLANG_PATH = "/Library/Developer/CommandLineTools/usr/lib"
+# Ember's own sherpa-onnx-spm 1.13.16 static libs (sherpa-onnx 1.13.2 + onnxruntime 1.24.4) for
+# byte-identical GigaAM output; prepared by crates/ember-asr/scripts/prepare-sherpa-libs.sh.
+SHERPA_ONNX_LIB_DIR = { value = "target/sherpa-ember-1.13.2/lib", relative = true }
