@@ -2,10 +2,11 @@
 //!
 //! Runs on the first launch of 2.0 (guarded by [`WHISPER_REMOVED_KEY`]):
 //! 1. `ember.whisperModel` holding an id outside the 2.0 catalog (any `openai_whisper-*`) is
-//!    rewritten to [`TranscriptionCatalog::DEFAULT_ID`] (TinyASR). An onboarded install with the
+//!    rewritten to [`TranscriptionCatalog::default_id`]: TinyASR on Apple Silicon, GigaAM on Intel
+//!    Macs (TinyASR's helper is arm64-only). An onboarded install with the
 //!    key unset was on 1.7.1's implicit default (`openai_whisper-large-v3_turbo`; Swift's
 //!    `SettingsStore.init` never persists it) and is treated the same way. A never-onboarded
-//!    install with the key unset stays unset (it resolves to TinyASR; onboarding picks), and
+//!    install with the key unset stays unset (it resolves to the default; onboarding picks), and
 //!    GigaAM / TinyASR selections are kept.
 //!    `ember.tinyASRLanguage` is NOT touched here: Whisper users never saw that picker, so it holds
 //!    its default `interface` (= the UI language, en or ru; a former zh UI is pinned to `auto` by
@@ -18,7 +19,7 @@
 //!    directories, so a link pointing out of the data root is never followed (it stays as is).
 //!
 //! [`TranscriptionService::new`](crate::TranscriptionService::new) runs it before the service scans
-//! disk, and starts the TinyASR download when the selection was switched and TinyASR is missing.
+//! disk, and starts the download of the newly selected model when it is missing.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,8 +37,8 @@ pub const WHISPER_REMOVED_KEY: &str = "ember.whisperRemoved";
 pub struct WhisperMigration {
     /// The stored `ember.whisperModel` before the migration (`None` = unset).
     pub previous_model: Option<String>,
-    /// The selection was rewritten to TinyASR (a stored Whisper id, or an onboarded install on
-    /// 1.7.1's implicit Whisper default).
+    /// The selection was rewritten to the default model (a stored Whisper id, or an onboarded
+    /// install on 1.7.1's implicit Whisper default).
     pub reselected: bool,
     /// Directories that were deleted.
     pub removed: Vec<PathBuf>,
@@ -61,7 +62,7 @@ pub fn drop_whisper(locations: &ModelLocations) -> Option<WhisperMigration> {
         None => p.bool(keys::ONBOARDED) == Some(true),
     };
     if was_whisper {
-        p.set_string(SettingsStore::WHISPER_KEY, TranscriptionCatalog::DEFAULT_ID);
+        p.set_string(SettingsStore::WHISPER_KEY, TranscriptionCatalog::default_id());
         report.reselected = true;
     }
 
@@ -174,7 +175,16 @@ mod tests {
         write(&r.join("ember.sqlite"), 4);
     }
 
+    /// Runs the migration on an Apple Silicon Mac (the Intel path: [`run_on_intel`]).
     fn run(stored: Option<&str>, r: &Path) -> (Option<WhisperMigration>, Arc<MemoryPrefs>) {
+        ember_platform::hw::with_apple_silicon(true, || run_on_this_machine(stored, r))
+    }
+
+    fn run_on_intel(stored: Option<&str>, r: &Path) -> (Option<WhisperMigration>, Arc<MemoryPrefs>) {
+        ember_platform::hw::with_apple_silicon(false, || run_on_this_machine(stored, r))
+    }
+
+    fn run_on_this_machine(stored: Option<&str>, r: &Path) -> (Option<WhisperMigration>, Arc<MemoryPrefs>) {
         let p = Arc::new(MemoryPrefs::new());
         if let Some(id) = stored {
             p.set_string(SettingsStore::WHISPER_KEY, id);
@@ -204,6 +214,40 @@ mod tests {
             assert!(r.0.join("Ember.sqlite").exists());
             assert_eq!(p.string(ember_core::settings::keys::TINY_ASR_LANGUAGE), None, "language untouched");
         }
+    }
+
+    /// Intel Mac: TinyASR cannot run there, so Whisper users land on GigaAM; caches go the same way
+    /// and kept selections stay as they are.
+    #[test]
+    fn intel_whisper_users_move_to_gigaam() {
+        for id in ["openai_whisper-small", "openai_whisper-medium", "openai_whisper-large-v3_turbo"] {
+            let r = root();
+            legacy_tree(&r.0);
+            let (report, p) = run_on_intel(Some(id), &r.0);
+            let report = report.expect("first launch runs");
+            assert!(report.reselected);
+            assert_eq!(p.string(SettingsStore::WHISPER_KEY).as_deref(), Some(TranscriptionCatalog::GIGAAM_ID));
+            assert_eq!(report.freed_bytes, 1000 + 200 + 10 + 50);
+            assert!(!r.0.join("models/argmaxinc").exists());
+            assert!(r.0.join("models/gigaam/gigaam-v3-rnnt/tokens.txt").exists());
+        }
+        // Onboarded with the key unset (1.7.1's implicit Whisper Large V3 Turbo) → GigaAM too.
+        let r = root();
+        let p = Arc::new(MemoryPrefs::new());
+        p.set_bool(ember_core::settings::keys::ONBOARDED, true);
+        let report = ember_platform::hw::with_apple_silicon(false, || {
+            prefs::with_backend(p.clone(), |_| drop_whisper(&ModelLocations::rooted(&r.0)))
+        });
+        assert!(report.unwrap().reselected);
+        assert_eq!(p.string(SettingsStore::WHISPER_KEY).as_deref(), Some(TranscriptionCatalog::GIGAAM_ID));
+        // A never-onboarded install stays unset; a kept GigaAM selection stays.
+        let r = root();
+        let (report, p) = run_on_intel(None, &r.0);
+        assert!(!report.unwrap().reselected);
+        assert_eq!(p.string(SettingsStore::WHISPER_KEY), None);
+        let (report, p) = run_on_intel(Some(TranscriptionCatalog::GIGAAM_ID), &r.0);
+        assert!(report.is_none() || !report.unwrap().reselected);
+        assert_eq!(p.string(SettingsStore::WHISPER_KEY).as_deref(), Some(TranscriptionCatalog::GIGAAM_ID));
     }
 
     #[test]

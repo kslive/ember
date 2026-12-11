@@ -218,7 +218,7 @@ impl SettingsStore {
         let b = |k: &str, d: bool| p.bool(k).unwrap_or(d);
         SettingsStore {
             summary_model_id: s(Self::SUMMARY_KEY).unwrap_or_else(|| Self::default_summary_model_id(&*p).into()),
-            whisper_model_id: s(Self::WHISPER_KEY).unwrap_or_else(|| TranscriptionCatalog::DEFAULT_ID.into()),
+            whisper_model_id: s(Self::WHISPER_KEY).unwrap_or_else(|| TranscriptionCatalog::default_id().into()),
             tiny_asr_language: stored_tiny_asr_language(&*p),
             auto_summary: b(Self::AUTO_SUMMARY_KEY, true),
             notifications_enabled: b(Self::NOTIFICATIONS_KEY, true),
@@ -373,8 +373,8 @@ impl SettingsStore {
     /// Stored transcription model id (any engine) if it is in the catalog, else the default.
     pub fn current_whisper_model_id() -> String {
         let stored =
-            prefs::standard().string(Self::WHISPER_KEY).unwrap_or_else(|| TranscriptionCatalog::DEFAULT_ID.into());
-        if TranscriptionCatalog::spec(&stored).is_some() { stored } else { TranscriptionCatalog::DEFAULT_ID.into() }
+            prefs::standard().string(Self::WHISPER_KEY).unwrap_or_else(|| TranscriptionCatalog::default_id().into());
+        if TranscriptionCatalog::spec(&stored).is_some() { stored } else { TranscriptionCatalog::default_id().into() }
     }
 
     /// The TinyASR language code, `None` selecting automatic detection.
@@ -561,8 +561,21 @@ mod tests {
     fn test_current_whisper_model_id_garbage_falls_back_to_default() {
         run(|p| {
             p.set_string(SettingsStore::WHISPER_KEY, "nonsense");
-            assert_eq!(SettingsStore::current_whisper_model_id(), TranscriptionCatalog::DEFAULT_ID);
+            assert_eq!(SettingsStore::current_whisper_model_id(), TranscriptionCatalog::default_id());
         });
+    }
+
+    /// Unset key: TinyASR on Apple Silicon, GigaAM on Intel (TinyASR's helper is arm64-only).
+    #[test]
+    fn test_whisper_model_default_by_machine() {
+        for (apple_silicon, want) in [(true, TranscriptionCatalog::TINY_ASR_ID), (false, TranscriptionCatalog::GIGAAM_ID)] {
+            ember_platform::hw::with_apple_silicon(apple_silicon, || {
+                run(|_| {
+                    assert_eq!(SettingsStore::current_whisper_model_id(), want);
+                    assert_eq!(SettingsStore::new().whisper_model_id(), want);
+                });
+            });
+        }
     }
 
     #[test]

@@ -81,7 +81,8 @@ Each call uses its own session (default config = shared URL cache of the bundle 
 
 ## hw
 `platform_uuid() -> String` (IOPlatformUUID exactly as SecretStore.swift, fallback `hw::NO_IOREG` =
-"ember-no-ioreg"), `physical_memory() -> u64`, `thermal_state() -> ThermalState { Nominal, Fair, Serious, Critical }`.
+"ember-no-ioreg"), `physical_memory() -> u64`, `thermal_state() -> ThermalState { Nominal, Fair, Serious, Critical }`,
+`is_apple_silicon()` (machine, `hw.optional.arm64`; true under Rosetta too), `with_apple_silicon(bool, f)` (per-thread override for tests).
 
 ## log (os_log; subsystem = identity().log_subsystem)
 `Logger::new(category)`; `.notice/.info/.debug/.warning/.error/.fault(&str)` (public), `.error_private`,

@@ -60,10 +60,16 @@ fn model_card(
         let cx = cx.clone();
         move || model_action(&cx, m.id)
     };
-    let card = EmberModelCard::new(m.display_name, &speech_model_desc(cx.language(), m), &size, card_state, cx.language(), action)
-        .badge(cx.badge_text(m.badge).as_deref())
-        .total_mb(m.size_mb)
-        .error_text(failed_text(Some(&st)).as_deref());
+    let available = TranscriptionCatalog::is_available(m.id);
+    let card = EmberModelCard::new(m.display_name, &speech_model_desc(cx.language(), m), &size, card_state, cx.language(), move || {
+        if available {
+            action()
+        }
+    })
+    .badge(cx.badge_text(TranscriptionCatalog::badge(m)).as_deref())
+    .total_mb(m.size_mb)
+    .error_text(failed_text(Some(&st)).as_deref())
+    .unavailable((!available).then(|| cx.t("speech.appleSiliconOnly")).as_deref());
     let delete = is_deletable(card_state).then(|| {
         delete_link(cx, PendingModelDelete {
             name: m.display_name.into(),

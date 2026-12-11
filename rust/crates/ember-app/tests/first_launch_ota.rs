@@ -498,14 +498,52 @@ fn upgrade_from_1_7_1(mtm: MainThreadMarker, home: &Path) {
     drop(l);
 }
 
+/// Intel Mac (`hw.optional.arm64` absent; TinyASR's helper is arm64-only): a fresh install resolves
+/// to GigaAM, and a 1.7.1 Whisper user is switched to GigaAM with its download started right away
+/// (TinyASR is never downloaded or auto-started, even with its 1.7.1 files on disk).
+fn intel_mac(mtm: MainThreadMarker, home: &Path) {
+    ember_platform::hw::with_apple_silicon(false, || {
+        let l = launch(mtm, home);
+        assert_eq!(d().string(SettingsStore::WHISPER_KEY), None);
+        assert_eq!(SettingsStore::current_whisper_model_id(), TranscriptionCatalog::GIGAAM_ID);
+        assert!(!l.asr.is_downloading(), "no download before onboarding");
+        drop(l);
+        wipe(home);
+
+        let support = paths::app_support();
+        seed_1_7_1(home);
+        let _ = fs::remove_dir_all(support.join("models/gigaam"));
+        let l = launch(mtm, home);
+        assert_eq!(d().string(SettingsStore::WHISPER_KEY).as_deref(), Some(TranscriptionCatalog::GIGAAM_ID));
+        assert_eq!(d().bool(WHISPER_REMOVED_KEY), Some(true));
+        assert!(!support.join("models/argmaxinc").exists() && !support.join("models/openai").exists());
+        let states = l.asr.states();
+        assert!(
+            matches!(states.get(TranscriptionCatalog::GIGAAM_ID), Some(ModelDownloadState::Downloading(_) | ModelDownloadState::Failed(_))),
+            "GigaAM download started: {states:?}"
+        );
+        assert_eq!(states.get(TranscriptionCatalog::TINY_ASR_ID), Some(&ModelDownloadState::Ready), "1.7.1 files left as they are");
+        l.asr.cancel_all_downloads();
+        assert!(pump_until(T, || !l.asr.is_downloading()));
+        assert!(matches!(l.asr.states().get(TranscriptionCatalog::TINY_ASR_ID), Some(ModelDownloadState::Ready)));
+        drop(l);
+    });
+}
+
 fn main() {
     let home = isolate();
     let mtm = MainThreadMarker::new().expect("main thread");
-    fresh_install(mtm, &home);
-    println!("first_launch_ota: fresh install ok");
+    // The Apple Silicon paths are pinned so the scenarios do not depend on the build machine.
+    ember_platform::hw::with_apple_silicon(true, || {
+        fresh_install(mtm, &home);
+        println!("first_launch_ota: fresh install ok");
+        wipe(&home);
+        upgrade_from_1_7_1(mtm, &home);
+        println!("first_launch_ota: 1.7.1 upgrade ok");
+    });
     wipe(&home);
-    upgrade_from_1_7_1(mtm, &home);
-    println!("first_launch_ota: 1.7.1 upgrade ok");
+    intel_mac(mtm, &home);
+    println!("first_launch_ota: Intel Mac (GigaAM instead of TinyASR) ok");
     clear_defaults();
     let _ = fs::remove_dir_all(&home);
     println!("first_launch_ota: ok ({:?}, {})", identity().flavor, identity().dir_name);

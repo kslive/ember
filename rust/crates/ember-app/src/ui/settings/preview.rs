@@ -176,7 +176,7 @@ pub fn preview_deps(lang: AppLanguage, scheme: ColorScheme, fx: PreviewBackend, 
     theme.set_theme(if scheme == ColorScheme::Dark { AppTheme::Dark } else { AppTheme::Light });
     theme.set_accent(AccentPreset::preset("ember"));
     let mut s = SettingsStore::with_prefs(prefs.clone());
-    s.set_whisper_model_id(TranscriptionCatalog::DEFAULT_ID);
+    s.set_whisper_model_id(TranscriptionCatalog::default_id());
     s.set_summary_model_id(SummaryCatalog::DEFAULT_ID);
     s.set_tiny_asr_language(ember_core::TinyASRLanguage::Interface);
     s.set_auto_summary(true);

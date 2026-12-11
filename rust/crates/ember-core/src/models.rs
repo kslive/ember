@@ -500,15 +500,12 @@ pub struct TranscriptionModelSpec {
     /// Approximate download size; also the denominator of the download progress.
     pub size_mb: i64,
     pub ram_hint_gb: i64,
-    pub badge: Option<ModelBadge>,
     pub engine: TranscriptionEngine,
 }
 
 pub struct TranscriptionCatalog;
 
 impl TranscriptionCatalog {
-    /// Ember 2.0: TinyASR (en/ru/uk) — Whisper was dropped (PLAN.md §10).
-    pub const DEFAULT_ID: &'static str = Self::TINY_ASR_ID;
     pub const TINY_ASR_ID: &'static str = "tinyasr-en-ru-uk";
     pub const GIGAAM_ID: &'static str = "gigaam-v3-rnnt";
 
@@ -519,7 +516,6 @@ impl TranscriptionCatalog {
             display_name: "tinyasr",
             size_mb: 37,
             ram_hint_gb: 1,
-            badge: Some(ModelBadge::Recommended),
             engine: TranscriptionEngine::TinyASR,
         },
         TranscriptionModelSpec {
@@ -527,7 +523,6 @@ impl TranscriptionCatalog {
             display_name: "GigaAM v3",
             size_mb: 230,
             ram_hint_gb: 1,
-            badge: None,
             engine: TranscriptionEngine::GigaAM,
         },
     ];
@@ -549,6 +544,22 @@ impl TranscriptionCatalog {
     /// Engine of a catalog model; `None` for ids outside the catalog (e.g. pre-2.0 Whisper ids).
     pub fn engine(id: &str) -> Option<TranscriptionEngine> {
         Self::spec(id).map(|s| s.engine)
+    }
+
+    /// Ember 2.0 default speech model (Whisper was dropped, PLAN.md §10): TinyASR (en/ru/uk) on
+    /// Apple Silicon; GigaAM on Intel Macs, where the arm64-only TinyASR helper cannot run.
+    pub fn default_id() -> &'static str {
+        if ember_platform::hw::is_apple_silicon() { Self::TINY_ASR_ID } else { Self::GIGAAM_ID }
+    }
+
+    /// The model can run on this Mac: TinyASR needs Apple Silicon, GigaAM runs everywhere.
+    pub fn is_available(id: &str) -> bool {
+        Self::engine(id) != Some(TranscriptionEngine::TinyASR) || ember_platform::hw::is_apple_silicon()
+    }
+
+    /// Card badge: «Recommended» on [`default_id`](Self::default_id) only.
+    pub fn badge(m: &TranscriptionModelSpec) -> Option<ModelBadge> {
+        (m.id == Self::default_id()).then_some(ModelBadge::Recommended)
     }
 }
 
@@ -660,17 +671,20 @@ mod tests {
 
     #[test]
     fn test_transcription_catalog() {
-        assert_eq!(TranscriptionCatalog::DEFAULT_ID, "tinyasr-en-ru-uk");
+        ember_platform::hw::with_apple_silicon(true, || assert_eq!(TranscriptionCatalog::default_id(), "tinyasr-en-ru-uk"));
         assert_eq!(
             TranscriptionCatalog::ALL.iter().map(|m| m.id).collect::<Vec<_>>(),
             ["tinyasr-en-ru-uk", "gigaam-v3-rnnt"]
         );
-        assert_eq!(TranscriptionCatalog::spec(TranscriptionCatalog::DEFAULT_ID).and_then(|m| m.badge), Some(ModelBadge::Recommended));
+        let badges = || TranscriptionCatalog::ALL.iter().map(|m| (m.id, TranscriptionCatalog::badge(m))).collect::<Vec<_>>();
+        ember_platform::hw::with_apple_silicon(true, || {
+            assert_eq!(badges(), [("tinyasr-en-ru-uk", Some(ModelBadge::Recommended)), ("gigaam-v3-rnnt", None)]);
+        });
         assert_eq!(
             TranscriptionCatalog::groups().iter().map(|g| g.title_key).collect::<Vec<_>>(),
             ["models.group.compact", "models.group.russian"]
         );
-        assert!(TranscriptionCatalog::spec(TranscriptionCatalog::DEFAULT_ID).is_some());
+        assert!(TranscriptionCatalog::spec(TranscriptionCatalog::default_id()).is_some());
         for m in TranscriptionCatalog::ALL {
             match m.engine {
                 TranscriptionEngine::GigaAM => assert!(m.id.starts_with("gigaam-")),
@@ -684,6 +698,26 @@ mod tests {
         let sizes: Vec<_> = TranscriptionCatalog::ALL.iter().map(|m| m.size_mb).collect();
         assert!(sizes.is_sorted(), "transcription models must be sorted by size ascending");
         assert!(TranscriptionCatalog::ALL.iter().all(|m| m.ram_hint_gb > 0));
+    }
+
+    /// Intel Macs: TinyASR (arm64-only helper) is unavailable, GigaAM is the default and carries
+    /// the «Recommended» badge. Apple Silicon: TinyASR as before.
+    #[test]
+    fn test_transcription_catalog_by_machine() {
+        use ember_platform::hw::with_apple_silicon;
+        with_apple_silicon(false, || {
+            assert_eq!(TranscriptionCatalog::default_id(), TranscriptionCatalog::GIGAAM_ID);
+            assert!(!TranscriptionCatalog::is_available(TranscriptionCatalog::TINY_ASR_ID));
+            assert!(TranscriptionCatalog::is_available(TranscriptionCatalog::GIGAAM_ID));
+            let badges: Vec<_> = TranscriptionCatalog::ALL.iter().map(|m| (m.id, TranscriptionCatalog::badge(m))).collect();
+            assert_eq!(badges, [("tinyasr-en-ru-uk", None), ("gigaam-v3-rnnt", Some(ModelBadge::Recommended))]);
+        });
+        with_apple_silicon(true, || {
+            assert_eq!(TranscriptionCatalog::default_id(), TranscriptionCatalog::TINY_ASR_ID);
+            assert!(TranscriptionCatalog::ALL.iter().all(|m| TranscriptionCatalog::is_available(m.id)));
+        });
+        // Ids outside the catalog are not engine-gated.
+        with_apple_silicon(false, || assert!(TranscriptionCatalog::is_available("openai_whisper-small")));
     }
 
     /// TranscriptionLogicTests.testCatalogEngineMapping (catalog part).
@@ -720,7 +754,7 @@ mod tests {
         assert_eq!(SummaryCatalog::ALL.len(), 10);
         assert_eq!(SummaryCatalog::ALL.iter().filter(|m| m.id.starts_with("qwen3:")).count(), 6);
         assert!(SummaryCatalog::ALL.iter().any(|m| m.badge == Some(ModelBadge::Recommended)));
-        assert!(TranscriptionCatalog::ALL.iter().any(|m| m.id == TranscriptionCatalog::DEFAULT_ID));
+        assert!(TranscriptionCatalog::ALL.iter().any(|m| m.id == TranscriptionCatalog::default_id()));
     }
 
     /// ProcessingStageTests.testPlanVariants.

@@ -251,12 +251,12 @@ impl TranscriptionService {
         let locations = ModelLocations::standard();
         let migration = crate::migration::drop_whisper(&locations);
         let service = Self::with_locations(locations);
-        // A pre-2.0 Whisper user now on TinyASR: fetch it right away (37 MB) instead of at the
-        // next recording. Failures surface as `states[tinyasr] = failed(…)`; a later
+        // A pre-2.0 Whisper user now on TinyASR (GigaAM on Intel Macs): fetch it right away
+        // instead of at the next recording. Failures surface as `states[id] = failed(…)`; a later
         // `ensure_loaded` retries and reports `status = .error`.
-        let tiny = TranscriptionCatalog::TINY_ASR_ID;
-        if migration.is_some_and(|m| m.reselected) && !service.is_downloaded(tiny) {
-            service.start_download(tiny);
+        let selected = SettingsStore::current_whisper_model_id();
+        if migration.is_some_and(|m| m.reselected) && !service.is_downloaded(&selected) {
+            service.start_download(&selected);
         }
         service
     }
@@ -283,6 +283,7 @@ impl TranscriptionService {
         service.refresh_states();
         let tiny_id = TranscriptionCatalog::TINY_ASR_ID;
         if SettingsStore::current_whisper_model_id() == tiny_id
+            && TranscriptionCatalog::is_available(tiny_id)
             && service.model_dir(tiny_id).is_some_and(|d| tinyasr::has_cached_weights(&d))
         {
             service.start_download(tiny_id);
@@ -365,6 +366,10 @@ impl TranscriptionService {
         }
         if TranscriptionCatalog::spec(variant).is_none() {
             crate::diag::log().error(&format!("start_download: {variant} is not a catalog model"));
+            return;
+        }
+        if !TranscriptionCatalog::is_available(variant) {
+            s.states.insert(variant.to_string(), ModelDownloadState::Failed(tinyasr::needs_apple_silicon_message()));
             return;
         }
         if self.is_downloaded(variant) {
@@ -595,6 +600,15 @@ impl TranscriptionService {
             }
             return;
         };
+        if !TranscriptionCatalog::is_available(model) {
+            // TinyASR on an Intel Mac (its helper is arm64-only): a clear error, no download.
+            let mut s = self.lock();
+            if !cancel.is_cancelled() {
+                s.drop_engines();
+                s.status = TranscriptionStatus::Error(tinyasr::needs_apple_silicon_message());
+            }
+            return;
+        }
         match engine {
             TranscriptionEngine::GigaAM => self.ensure_giga_loaded(model, &dir, cancel),
             TranscriptionEngine::TinyASR => self.ensure_tiny_loaded(model, &dir, cancel),
@@ -866,5 +880,32 @@ mod tests {
         assert!(matches!(service.status(), TranscriptionStatus::Error(_)));
         assert!(!service.is_ready());
         assert!(!root.exists());
+    }
+
+    /// Intel Mac with TinyASR somehow selected: no download is started and loading fails with the
+    /// clear «Apple Silicon only» message instead of a helper launch error. GigaAM is untouched.
+    #[test]
+    fn tinyasr_on_intel_fails_clearly_without_downloading() {
+        let root = std::env::temp_dir().join(format!("ember-asr-svc-{}", uuid_string()));
+        let prefs = std::sync::Arc::new(ember_core::MemoryPrefs::new());
+        ember_core::prefs::with_backend(prefs, |p| {
+            use ember_core::PrefsBackend;
+            p.set_string(SettingsStore::WHISPER_KEY, TranscriptionCatalog::TINY_ASR_ID);
+            ember_platform::hw::with_apple_silicon(false, || {
+                let tiny = TranscriptionCatalog::TINY_ASR_ID;
+                let message = tinyasr::needs_apple_silicon_message();
+                assert!(message.contains("Apple Silicon"), "{message}");
+                let service = TranscriptionService::with_locations(ModelLocations::rooted(&root));
+                assert!(!service.is_downloading(), "no TinyASR download on Intel");
+                service.start_download(tiny);
+                assert!(!service.is_downloading());
+                assert_eq!(service.states().get(tiny), Some(&ModelDownloadState::Failed(message.clone())));
+                service.ensure_loaded(tiny);
+                assert_eq!(service.status(), TranscriptionStatus::Error(message));
+                assert!(!service.is_ready());
+                assert_eq!(service.states().get(TranscriptionCatalog::GIGAAM_ID), Some(&ModelDownloadState::Absent));
+                assert!(!root.exists(), "nothing written");
+            });
+        });
     }
 }

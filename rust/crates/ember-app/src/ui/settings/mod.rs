@@ -311,7 +311,7 @@ fn confirm_model_delete(cx: &Ctx, pd: &PendingModelDelete) {
     if pd.is_whisper {
         b.delete_transcription_model(&pd.id);
         if cx.deps.settings.with(|s| s.whisper_model_id() == pd.id) {
-            cx.deps.settings.update(|s| s.set_whisper_model_id(ember_core::models::TranscriptionCatalog::DEFAULT_ID));
+            cx.deps.settings.update(|s| s.set_whisper_model_id(ember_core::models::TranscriptionCatalog::default_id()));
         }
     } else {
         b.delete_summary_model(&pd.id, &pd.repo_id);

@@ -67,6 +67,12 @@ pub fn assets() -> Vec<Asset> {
     ]
 }
 
+/// Why TinyASR cannot be downloaded or loaded on an Intel Mac (the helper is arm64-only; see
+/// `TranscriptionCatalog::is_available`), in the UI language.
+pub fn needs_apple_silicon_message() -> String {
+    ember_core::LocalizedStrings::current("speech.tinyasr.needsAppleSilicon")
+}
+
 /// `FileManager.isExecutableFile(atPath:)` (`access(X_OK)`).
 fn is_executable_file(path: &Path) -> bool {
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else { return false };

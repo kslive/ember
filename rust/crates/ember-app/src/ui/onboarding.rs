@@ -26,6 +26,8 @@ struct CardVM {
     meta: String,
     badge: Option<String>,
     size_mb: i64,
+    /// «Apple Silicon only»: dimmed card without an action (TinyASR on Intel Macs).
+    unavailable: Option<String>,
 }
 
 struct CardGroup {
@@ -297,6 +299,7 @@ fn summary_step(cx: &Cx) -> View {
                     meta: format!("{} {} · {} {}", m.size_mb, cx.size_unit(), m.context_tokens, cx.t("model.tokens")),
                     badge: cx.badge_text(m.badge),
                     size_mb: m.size_mb,
+                    unavailable: None,
                 })
                 .collect(),
         })
@@ -334,8 +337,9 @@ fn speech_step(cx: &Cx) -> View {
                     name: m.display_name,
                     desc: crate::ui::settings::speech_model_desc(cx.lang(), m),
                     meta: format!("{} {}", m.size_mb, cx.size_unit()),
-                    badge: cx.badge_text(m.badge),
+                    badge: cx.badge_text(TranscriptionCatalog::badge(m)),
                     size_mb: m.size_mb,
+                    unavailable: (!TranscriptionCatalog::is_available(m.id)).then(|| cx.t("speech.appleSiliconOnly")),
                 })
                 .collect(),
         })
@@ -388,12 +392,18 @@ fn model_step(
         for c in g.cards {
             let a = action.clone();
             let vm = c.clone();
+            let enabled = c.unavailable.is_none();
             list.push(
-                EmberModelCard::new(c.name, &c.desc, &c.meta, state_for(c.id), lang, move || a(&vm))
-                    .badge(c.badge.as_deref())
-                    .total_mb(c.size_mb)
-                    .error_text(error_for(c.id).as_deref())
-                    .into_view(),
+                EmberModelCard::new(c.name, &c.desc, &c.meta, state_for(c.id), lang, move || {
+                    if enabled {
+                        a(&vm)
+                    }
+                })
+                .badge(c.badge.as_deref())
+                .total_mb(c.size_mb)
+                .error_text(error_for(c.id).as_deref())
+                .unavailable(c.unavailable.as_deref())
+                .into_view(),
             );
         }
     }

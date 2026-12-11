@@ -57,6 +57,9 @@ pub struct EmberModelCard {
     pub on_action: Rc<dyn Fn()>,
     /// Pins the right-control hover (previews / visual diff); `None` = live.
     pub hover: Option<bool>,
+    /// The model cannot run on this Mac: the card is dimmed, shows this note instead of its
+    /// control and has no action (Ember 2.0: TinyASR on Intel Macs).
+    pub unavailable: Option<String>,
 }
 
 impl EmberModelCard {
@@ -79,6 +82,7 @@ impl EmberModelCard {
             language,
             on_action: Rc::new(on_action),
             hover: None,
+            unavailable: None,
         }
     }
     pub fn badge(mut self, b: Option<&str>) -> Self {
@@ -95,6 +99,10 @@ impl EmberModelCard {
     }
     pub fn hover(mut self, h: Option<bool>) -> Self {
         self.hover = h;
+        self
+    }
+    pub fn unavailable(mut self, note: Option<&str>) -> Self {
+        self.unavailable = note.map(Into::into);
         self
     }
 
@@ -133,6 +141,13 @@ impl EmberModelCard {
     /// `switch state` (EmberModelCard.swift:112-190): each case is its own branch identity, so a
     /// state change swaps the control (with its `.transition`) instead of morphing it.
     fn right_control(&self) -> View {
+        if let Some(note) = &self.unavailable {
+            return Text::new(note.as_str())
+                .font(EmberType::medium(12.0))
+                .foreground(EmberColor::TEXT3)
+                .padding_edges(Edges::TOP, 8.0)
+                .branch(u8::MAX);
+        }
         let branch = self.state.key().0;
         self.right_control_case().branch(branch)
     }
@@ -207,8 +222,9 @@ impl EmberModelCard {
 
 impl IntoView for EmberModelCard {
     fn into_view(self) -> View {
-        let selected = self.state == ModelCardState::Selected;
-        let failed = self.state == ModelCardState::Failed;
+        let unavailable = self.unavailable.is_some();
+        let selected = self.state == ModelCardState::Selected && !unavailable;
+        let failed = self.state == ModelCardState::Failed && !unavailable;
         let mut title_row: Vec<View> =
             vec![Text::new(self.name.as_str()).font(EmberType::semibold(15.0)).tracking(-0.15).foreground(EmberColor::TEXT).into_view()];
         if let Some(badge) = &self.badge {
@@ -223,7 +239,7 @@ impl IntoView for EmberModelCard {
                     .clip_shape(RoundedRectangle::new(6.0)),
             );
         }
-        title_row.push(self.status_label().into_view());
+        title_row.push(if unavailable { EmptyView::new().into_view() } else { self.status_label().into_view() });
         title_row.push(Spacer::min_length(0.0));
         let body_text = match (&self.error_text, failed) {
             (Some(e), true) if !e.is_empty() => Text::new(e.as_str())
@@ -245,6 +261,7 @@ impl IntoView for EmberModelCard {
         ])
         .alignment(HAlign::Leading)
         .spacing(7.0);
+        let left = if unavailable { left.opacity(0.5).into_view() } else { left.into_view() };
         let border = if failed {
             EmberColor::REC.opacity(0.4)
         } else if selected {

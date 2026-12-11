@@ -31,7 +31,7 @@ emits `src/generated/strings.rs` (252 keys × en/ru; the zh table is skipped sin
 - `ProcessingStage { Queued, Transcribe, Summarize }` — `raw_value/from_raw`, `title_key()`, `plan(summarize)`; `ProcessingProgress { stage, step, total }`.
 - `RecordingStatus { Idle, Starting, Recording, Paused, Completed }` — `raw_value/from_raw`.
 - `SummaryModelSpec { id, repo_id, display_name, size_mb, context_tokens, ram_hint_gb, badge, note_key }` · `SummaryCatalog::{DEFAULT_ID, ALL, groups(), spec(id)}`.
-- `TranscriptionEngine { WhisperKit, GigaAM, TinyASR }` · `TranscriptionModelSpec { id, display_name, size_mb, ram_hint_gb, badge, engine }` · `TranscriptionCatalog::{DEFAULT_ID, TINY_ASR_ID, ALL, groups(), spec(id), engine(id)}` (unknown id → WhisperKit).
+- `TranscriptionEngine { WhisperKit, GigaAM, TinyASR }` · `TranscriptionModelSpec { id, display_name, size_mb, ram_hint_gb, engine }` · `TranscriptionCatalog::{TINY_ASR_ID, GIGAAM_ID, ALL, groups(), spec(id), engine(id), default_id(), is_available(id), badge(spec)}` (machine-aware: Intel Macs → default GigaAM, TinyASR unavailable) (unknown id → WhisperKit).
 - `CatalogGroup<S> { title_key, models: Vec<&'static S> }`.
 - `GigaAMFiles::{REPO, NAMES, url(name) -> String}`.
 - `models::new_uuid_string()` — Swift `UUID().uuidString`.

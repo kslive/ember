@@ -253,6 +253,12 @@ pub static RUST_ONLY_STRINGS: &[(&str, &str, &str)] = &[
     ("settings2.tab.integrations", "Integrations", "Интеграции"),
     ("settings2.tab.speech", "Speech", "Речь"),
     ("settings2.template.desc", "Templates are .md files in a folder you can edit", "Шаблоны — файлы .md в папке, их можно править"),
+    ("speech.appleSiliconOnly", "Apple Silicon only", "Только для Apple Silicon"),
+    (
+        "speech.tinyasr.needsAppleSilicon",
+        "TinyASR works only on Macs with Apple Silicon. Choose GigaAM in Settings → Speech.",
+        "TinyASR работает только на Mac с Apple Silicon. Выберите GigaAM в Настройки → Речь.",
+    ),
     ("toast.glmFellBack", "GLM unavailable — using the local model", "GLM недоступен — работает локальная модель"),
     ("whatsnew2.close", "Close", "Закрыть"),
     ("whatsnew2.cta", "Let's go", "Поехали"),

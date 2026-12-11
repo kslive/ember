@@ -199,13 +199,50 @@ fn calendar_toggle() {
     assert!(deps.settings.with(|s| s.calendar_titles_enabled()), "calendar toggle did not write the setting");
 }
 
+/// Speech › model cards by machine. Intel Mac: GigaAM is the default and carries «Рекомендуем»;
+/// the TinyASR card is dimmed with «Только для Apple Silicon» and has no button. Apple Silicon:
+/// TinyASR is the recommended default and both cards offer a download, as before.
+fn speech_cards_by_machine() {
+    use ember_core::TranscriptionCatalog;
+    let t = |k: &str| ember_core::LocalizedStrings::lookup(AppLanguage::Ru, k);
+    let (note, download, recommended) = (t("speech.appleSiliconOnly"), t("model.download"), t("model.badge.recommended"));
+    let same_row = |host: &Host, a: &str, b: &str| {
+        let (ra, rb) = (host.frame_of_text(a).unwrap(), host.frame_of_text(b).unwrap());
+        (ra.mid_y() - rb.mid_y()).abs() < 12.0
+    };
+    for apple_silicon in [false, true] {
+        ember_platform::hw::with_apple_silicon(apple_silicon, || {
+            let deps = preview_deps(AppLanguage::Ru, ColorScheme::Dark, PreviewBackend::default(), |_| {});
+            let (host, w) = window(&deps, SettingsTab::Speech);
+            let selected = deps.settings.with(|s| s.whisper_model_id().to_string());
+            if apple_silicon {
+                assert_eq!(selected, TranscriptionCatalog::TINY_ASR_ID);
+                assert!(host.frame_of_text(&note).is_none(), "no «Apple Silicon only» note on Apple Silicon");
+                assert_eq!(host.frames_of_text(&download).len(), 2, "both models downloadable");
+                assert!(same_row(&host, &recommended, "tinyasr"), "«Рекомендуем» on TinyASR");
+            } else {
+                assert_eq!(selected, TranscriptionCatalog::GIGAAM_ID);
+                let n = host.frame_of_text(&note).expect("«Apple Silicon only» on the TinyASR card");
+                let name = host.frame_of_text("tinyasr").unwrap();
+                assert!((n.min_y() - name.min_y()).abs() < 40.0, "note sits on the TinyASR card: {n:?} vs {name:?}");
+                assert_eq!(host.frames_of_text(&download).len(), 1, "only GigaAM offers a download");
+                assert_ne!(host.hit_target_at(Point::new(n.mid_x(), n.mid_y())).as_deref(), Some("button"));
+                assert!(same_row(&host, &recommended, "GigaAM v3"), "«Рекомендуем» moved to GigaAM");
+                w.click(Point::new(n.mid_x(), n.mid_y()));
+                w.pump(0.3);
+                assert_eq!(deps.settings.with(|s| s.whisper_model_id().to_string()), TranscriptionCatalog::GIGAAM_ID);
+            }
+        });
+    }
+}
+
 fn main() {
     // Never the app's real defaults domain (the views read LocalizedStrings::current).
     if std::env::var_os("EMBER_DEFAULTS_SUITE").is_none() {
         // SAFETY: single-threaded, before any prefs access.
         unsafe { std::env::set_var("EMBER_DEFAULTS_SUITE", "com.kslff.ember.rs.SettingsClicks-tests") };
     }
-    let tests: [(&str, fn()); 7] = [
+    let tests: [(&str, fn()); 8] = [
         ("theme_segment", theme_segment),
         ("language_segment", language_segment),
         ("toggles", toggles),
@@ -213,6 +250,7 @@ fn main() {
         ("auto_update_toggle", auto_update_toggle),
         ("tab_switching", tab_switching),
         ("calendar_toggle", calendar_toggle),
+        ("speech_cards_by_machine", speech_cards_by_machine),
     ];
     for (name, t) in tests {
         t();
