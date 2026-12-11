@@ -218,6 +218,13 @@ impl Qwen3Model {
         let embed_tokens = w.embedding("model.embed_tokens", base)?;
         let norm = w.take("model.norm.weight")?;
         let lm_head = if cfg.tie_word_embeddings { None } else { Some(w.linear("lm_head", base)?) };
+        // `model.update(parameters:verify: [.all])` (Load.swift:56): weights the model does not
+        // consume are an error (missing ones already failed in `take`).
+        if !w.map.is_empty() {
+            let mut keys: Vec<&String> = w.map.keys().collect();
+            keys.sort();
+            return Err(LlmError::Config(format!("Unhandled keys {keys:?} in Qwen3Model")));
+        }
         let scale = (cfg.head_dim as f32).powf(-0.5);
         let model = Qwen3Model { configuration: cfg, embed_tokens, layers, norm, lm_head, scale };
         // `eval(model)`: materialize every parameter.
@@ -247,6 +254,13 @@ impl Qwen3Model {
     /// `callAsFunction(inputs [B, L], cache:)` → logits [B, L, vocab].
     pub fn forward(&self, inputs: &Array, cache: &mut PromptCache) -> MlxResult<Array> {
         let cfg = &self.configuration;
+        if cache.layers.len() != self.layers.len() {
+            return Err(ember_mlx::Error(format!(
+                "PromptCache has {} layers, model has {}",
+                cache.layers.len(),
+                self.layers.len()
+            )));
+        }
         let mut h = self.embed_tokens.forward(inputs)?;
         let (b, l) = (h.dim(0), h.dim(1));
         // createAttentionMask(h:cache: cache.first) → cache.makeMask(n: L, ...).
@@ -276,8 +290,8 @@ impl Qwen3Model {
             )?;
             let v = ops::transpose(&ops::reshape(&v, &[b, l, cfg.kv_heads, -1])?, &[0, 2, 1, 3])?;
             let offset = c.offset();
-            let q = fast::rope(&q, cfg.head_dim, false, Some(cfg.rope_theta), 1.0, offset)?;
-            let k = fast::rope(&k, cfg.head_dim, false, Some(cfg.rope_theta), 1.0, offset)?;
+            let q = fast::rope(&q, cfg.head_dim, false, Some(cfg.rope_theta), cfg.rope_scale, offset)?;
+            let k = fast::rope(&k, cfg.head_dim, false, Some(cfg.rope_theta), cfg.rope_scale, offset)?;
             let o = c.attention(&q, &k, &v, self.scale, &mask)?;
             let o = ops::reshape(&ops::transpose(&o, &[0, 2, 1, 3])?, &[b, l, -1])?;
             let r = a.wo.forward(&o)?;

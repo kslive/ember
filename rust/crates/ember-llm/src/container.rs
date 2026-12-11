@@ -64,11 +64,14 @@ impl ModelContainer {
         &self.directory
     }
 
-    /// Exclusive access (Swift `container.perform`). Call from a worker thread. Also holds the
-    /// process-wide MLX lock ([`ember_mlx::exclusive`]): two containers never build graphs at once.
+    /// Exclusive access (Swift `container.perform`). Also holds the process-wide MLX lock
+    /// ([`ember_mlx::exclusive`], taken first): two containers never build graphs at once.
+    /// Blocks while another generation runs — call from a worker thread, never the main thread
+    /// (wrap in [`crate::memory::with_utility_qos`] for Swift's `.utility` priority). Panics on
+    /// nested `perform`/`load` from inside the closure (that would deadlock).
     pub fn perform<R>(&self, f: impl FnOnce(&mut ModelContext) -> R) -> R {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let _mlx = ember_mlx::exclusive();
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         f(&mut guard)
     }
 }

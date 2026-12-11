@@ -16,6 +16,8 @@ impl WhisperKit {
     /// errors → `WhisperError::ModelsUnavailable("Model not found. Please check the model or repo name and try again.\nError: …")`.
     /// CoreML models are NOT loaded here (lazy, on first transcribe).
     pub fn new(model: &str, download_base: &Path) -> Result<WhisperKit, WhisperError>;
+    /// Same, cancellable (Swift `loading.task.cancel()`): aborts listing/HEAD/transfer → Err(WhisperError::Cancelled).
+    pub fn new_cancellable(model: &str, download_base: &Path, cancel: &CancelToken) -> Result<WhisperKit, WhisperError>;
     /// No download/network; tests & tools only.
     pub fn with_model_folder(model_folder: PathBuf, tokenizer_folder: PathBuf, compute: ModelComputeOptions) -> WhisperKit;
     pub fn model_folder(&self) -> &Path;
@@ -34,7 +36,7 @@ impl WhisperKit {
 /// Per-token callback; return Some(false) to stop the CURRENT window early (next windows still run).
 pub type TranscriptionCallback<'a> = Option<&'a (dyn Fn(&TranscriptionProgress) -> Option<bool> + Sync)>;
 pub struct TranscriptionProgress { pub text: String, pub tokens: Vec<u32>, pub temperature: Option<f32>,
-    pub avg_logprob: Option<f32>, pub compression_ratio: Option<f32>, pub window_id: usize }
+    pub avg_logprob: Option<f32>, pub compression_ratio: Option<f32>, pub window_id: i64 }
 
 /// Defaults == WhisperKit `DecodingOptions()`; Ember sets skip_special_tokens = true + language
 /// (+ strict: chunking_strategy = Some(Vad), temperature_fallback_count = 2, thresholds re-set to defaults).

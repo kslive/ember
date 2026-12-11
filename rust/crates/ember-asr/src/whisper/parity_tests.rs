@@ -303,6 +303,24 @@ fn parity_turbo_live_1p8s() {
     run_case(TURBO, "live1p8_ru", "live_ru_1p8s.wav", Some("ru"), false);
 }
 
+/// Gaussian noise: turbo emits the token `Ġ.` alone, so the raw decode is `" ."` and swift-transformers'
+/// `clean_up_tokenization_spaces` turns it into `"."` (segment and result text).
+#[test]
+fn parity_turbo_noise_clean_up_tokenization_spaces() {
+    run_case(TURBO, "noise05_en", "noise_gauss05.wav", Some("en"), false);
+}
+
+#[test]
+fn parity_turbo_quiet_noise_clean_up_tokenization_spaces() {
+    run_case(
+        TURBO,
+        "noise005_en",
+        "noise_gauss005.wav",
+        Some("en"),
+        false,
+    );
+}
+
 #[test]
 fn early_stop_callback_stops_window() {
     let lab = lab();

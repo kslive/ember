@@ -43,8 +43,11 @@ TARGETS=(aarch64-apple-darwin)
 PROFILE_ARGS=(); [ "$PROFILE" = release ] && PROFILE_ARGS=(--release)
 
 # Prebuilt native inputs (idempotent): Ember's sherpa-onnx libs and the static MLX 0.31.1 build.
+# App bundles link the `--app` MLX install: it has no baked-in build-machine metallib path, so a
+# missing Contents/Resources/mlx.metallib fails at run time here exactly as on a user's Mac.
 crates/ember-asr/scripts/prepare-sherpa-libs.sh
-if [ -x scripts/build-mlx.sh ]; then scripts/build-mlx.sh; fi
+scripts/build-mlx.sh --app
+export EMBER_MLX_INSTALL="$RUST_ROOT/vendor/build/mlx-install-app"
 
 BINS=()
 for T in "${TARGETS[@]}"; do

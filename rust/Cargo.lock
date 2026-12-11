@@ -426,6 +426,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "ember-app"
 version = "1.8.0"
 dependencies = [
+ "block2",
  "ember-asr",
  "ember-audio",
  "ember-core",
@@ -624,6 +625,26 @@ dependencies = [
  "sha2",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "ember-visual-diff"
+version = "1.8.0"
+dependencies = [
+ "ember-app",
+ "ember-core",
+ "ember-design",
+ "ember-ui",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-image",
+ "objc2-core-text",
+ "objc2-foundation",
+ "objc2-quartz-core",
+ "png",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

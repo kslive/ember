@@ -1,5 +1,5 @@
 //! `MLXRandom` subset: keys, split, categorical, and mlx-swift's `RandomState`.
-use crate::{Array, Result, check, gpu, init, op, sys};
+use crate::{Array, Result, check, gpu, op, sys};
 
 /// `MLXRandom.key(seed)`.
 pub fn key(seed: u64) -> Result<Array> {
@@ -8,7 +8,7 @@ pub fn key(seed: u64) -> Result<Array> {
 
 /// `MLXRandom.split(key:)` → (a, b).
 pub fn split(key: &Array) -> Result<(Array, Array)> {
-    init();
+    crate::ready()?;
     let mut a = unsafe { sys::mlx_array_new() };
     let mut b = unsafe { sys::mlx_array_new() };
     let rc = unsafe { sys::mlx_random_split(&mut a, &mut b, key.as_raw(), gpu()) };

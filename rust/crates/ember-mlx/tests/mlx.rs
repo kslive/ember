@@ -2,7 +2,7 @@
 use ember_mlx::{Array, Dtype, fast, memory, ops, random, transforms};
 
 /// The harness runs tests in parallel; MLX use must be serialized (see `ember_mlx::exclusive`).
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+fn lock() -> ember_mlx::MlxGuard {
     ember_mlx::exclusive()
 }
 
@@ -71,4 +71,14 @@ fn cache_limit_roundtrip() {
     let prev = memory::set_cache_limit(128 * 1024 * 1024);
     assert_eq!(memory::set_cache_limit(prev), 128 * 1024 * 1024);
     memory::clear_cache();
+}
+
+#[test]
+fn ops_require_the_lock_and_nesting_is_rejected() {
+    let a = Array::from_f32(&[1.0], &[1]);
+    let err = ops::negative(&a).unwrap_err();
+    assert!(err.0.contains("exclusive"), "{err}");
+    let _g = lock();
+    assert!(ops::negative(&a).is_ok());
+    assert!(ember_mlx::try_exclusive().is_err());
 }

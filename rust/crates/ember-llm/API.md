@@ -93,7 +93,7 @@ pub mod memory {
     pub fn active_memory() -> usize; pub fn peak_memory() -> usize; pub fn reset_peak_memory();
     pub fn physical_memory_gb() -> f64;              // hw.memsize / 2^30
     pub fn has_enough_ram(min_gb: i64, physical_gb: f64) -> bool; // physical >= min - 0.5
-    pub fn set_current_thread_utility_qos(); // QOS_CLASS_UTILITY on the calling worker thread (Swift .utility)
+    pub fn with_utility_qos<R>(f: impl FnOnce() -> R) -> R; // runs f at QOS_CLASS_UTILITY, restores the previous class (Swift .utility)
 }
 
 // ---- downloads (ModelIO.swift HubFetch) + presence ----
@@ -121,9 +121,13 @@ let out = container.perform(|ctx| ctx.generate_chat(&[ChatMessage::system(sys), 
 ```
 
 ## Threading
-`ModelContainer::{load, perform}` also take the process-wide `ember_mlx::exclusive()` lock (MLX is not
-thread-safe). Run generation on your own worker thread: call `memory::set_current_thread_utility_qos()`
-there first, then `perform`. `abort` is checked between tokens.
+`ModelContainer::{load, perform}` take the process-wide `ember_mlx::exclusive()` lock first (MLX is not
+thread-safe; every ember-mlx op errors without it). They block while another generation runs, so call
+them from a worker thread, never the main thread: `memory::with_utility_qos(|| container.perform(...))`.
+Nested `perform`/`load` from inside a `perform` closure panics with a clear message (it would deadlock).
+`abort` is checked before generation, between prefill chunks (→ `Err(LlmError::Cancelled)`; the cache
+passed in is then partially filled — discard it) and between tokens (→ `StopReason::Cancelled`).
+A `PromptCache` whose layer count differs from the model's is an error.
 
 ## Verified (2026-12-11, lab model copies)
 Greedy ids bit-identical to the T05 spike on 6 cases (4B/1.7B × short/5k-token/400-token); fp, 8-bit KV

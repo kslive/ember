@@ -15,12 +15,24 @@ pub fn has_enough_ram(min_gb: i64, physical_gb: f64) -> bool {
     physical_gb >= min_gb as f64 - 0.5
 }
 
-/// Puts the calling thread at `QOS_CLASS_UTILITY` (Swift `Task.detached(priority: .utility)`).
-/// Call once on the worker thread before `ModelContainer::perform`.
-pub fn set_current_thread_utility_qos() {
+/// Runs `f` at `QOS_CLASS_UTILITY` on the current thread and restores the previous QoS class
+/// afterwards (Swift ran generation in `Task.detached(priority: .utility)`; here it runs on the
+/// caller's worker thread).
+pub fn with_utility_qos<R>(f: impl FnOnce() -> R) -> R {
+    use libc::{pthread_get_qos_class_np, pthread_self, pthread_set_qos_class_self_np, qos_class_t};
+    let mut prev = qos_class_t::QOS_CLASS_UNSPECIFIED;
+    let mut rel = 0;
+    // SAFETY: pthread QoS calls on the current thread with valid out-pointers.
     unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+        pthread_get_qos_class_np(pthread_self(), &mut prev, &mut rel);
+        pthread_set_qos_class_self_np(qos_class_t::QOS_CLASS_UTILITY, 0);
     }
+    let r = f();
+    if !matches!(prev, qos_class_t::QOS_CLASS_UNSPECIFIED) {
+        // SAFETY: as above.
+        unsafe { pthread_set_qos_class_self_np(prev, rel) };
+    }
+    r
 }
 
 #[cfg(test)]

@@ -79,39 +79,74 @@ pub(crate) fn check(rc: c_int, what: &str) -> Result<()> {
 struct StreamBox(sys::mlx_stream);
 impl Drop for StreamBox {
     fn drop(&mut self) {
-        unsafe { sys::mlx_stream_free(self.0) };
+        if !self.0.ctx.is_null() {
+            unsafe { sys::mlx_stream_free(self.0) };
+        }
     }
 }
 
 thread_local! {
-    static GPU_STREAM: StreamBox = {
-        init();
-        StreamBox(unsafe { sys::mlx_default_gpu_stream_new() })
-    };
-    static CPU_STREAM: StreamBox = {
-        init();
-        StreamBox(unsafe { sys::mlx_default_cpu_stream_new() })
-    };
+    static GPU_STREAM: RefCell<Option<StreamBox>> = const { RefCell::new(None) };
+    static CPU_STREAM: RefCell<Option<StreamBox>> = const { RefCell::new(None) };
+    /// This thread holds [`exclusive`].
+    static HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Default GPU stream of this thread (Swift `StreamOrDevice.default`).
+/// Creates (once per thread) the default stream; a failure (e.g. no device / metallib) is
+/// returned with the handler's message and **not** cached, so a later call retries.
+fn ensure_stream(
+    slot: &'static std::thread::LocalKey<RefCell<Option<StreamBox>>>,
+    make: unsafe extern "C" fn() -> sys::mlx_stream,
+    what: &str,
+) -> Result<sys::mlx_stream> {
+    slot.with(|s| {
+        if let Some(b) = s.borrow().as_ref() {
+            return Ok(b.0);
+        }
+        init();
+        let st = unsafe { make() };
+        if st.ctx.is_null() {
+            return Err(Error(match LAST_ERROR.with(|e| e.borrow_mut().take()) {
+                Some(m) => format!("{what}: {m}"),
+                None => format!("{what} failed"),
+            }));
+        }
+        *s.borrow_mut() = Some(StreamBox(st));
+        Ok(st)
+    })
+}
+
+/// Entry check of every graph-building / evaluating wrapper: the caller must hold
+/// [`exclusive`], and the thread's default GPU stream must exist.
+pub(crate) fn ready() -> Result<()> {
+    if !HELD.with(|h| h.get()) {
+        return Err(Error("MLX used without holding ember_mlx::exclusive()".into()));
+    }
+    ensure_stream(&GPU_STREAM, sys::mlx_default_gpu_stream_new, "mlx_default_gpu_stream_new").map(|_| ())
+}
+
+/// Default GPU stream of this thread (Swift `StreamOrDevice.default`); valid after [`ready`].
 pub(crate) fn gpu() -> sys::mlx_stream {
-    GPU_STREAM.with(|s| s.0)
+    GPU_STREAM.with(|s| s.borrow().as_ref().map(|b| b.0).unwrap_or(sys::mlx_stream { ctx: std::ptr::null_mut() }))
 }
 
 /// Default CPU stream of this thread (mlx-swift `loadArrays` loads safetensors on the CPU).
-pub(crate) fn cpu() -> sys::mlx_stream {
-    CPU_STREAM.with(|s| s.0)
+pub(crate) fn cpu() -> Result<sys::mlx_stream> {
+    ensure_stream(&CPU_STREAM, sys::mlx_default_cpu_stream_new, "mlx_default_cpu_stream_new")
 }
 
 /// Result-producing call: `op!(mlx_fn(args..))` → `Result<Array>`.
 macro_rules! op {
     ($f:ident($($a:expr),* $(,)?)) => {{
-        $crate::init();
-        let mut r = unsafe { $crate::sys::mlx_array_new() };
-        let rc = unsafe { $crate::sys::$f(&mut r, $($a),*) };
-        let arr = $crate::Array::from_raw(r);
-        $crate::check(rc, stringify!($f)).map(|_| arr)
+        match $crate::ready() {
+            Err(e) => Err(e),
+            Ok(()) => {
+                let mut r = unsafe { $crate::sys::mlx_array_new() };
+                let rc = unsafe { $crate::sys::$f(&mut r, $($a),*) };
+                let arr = $crate::Array::from_raw(r);
+                $crate::check(rc, stringify!($f)).map(|_| arr)
+            }
+        }
     }};
 }
 pub(crate) use op;
@@ -126,10 +161,36 @@ pub fn metal_is_available() -> bool {
 
 static EXCLUSIVE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Proof that this thread holds the process-wide MLX lock (see [`exclusive`]).
+pub struct MlxGuard {
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for MlxGuard {
+    fn drop(&mut self) {
+        HELD.with(|h| h.set(false));
+    }
+}
+
 /// Process-wide MLX lock. MLX graph building/evaluation is not thread-safe across threads (every
 /// thread's default GPU stream is the same Metal command queue); concurrent use crashes. Swift
 /// Ember relies on never running two model containers at once; ember-llm takes this lock in
-/// `ModelContainer::perform` so that invariant cannot be broken by accident.
-pub fn exclusive() -> std::sync::MutexGuard<'static, ()> {
-    EXCLUSIVE.lock().unwrap_or_else(|p| p.into_inner())
+/// `ModelContainer::{load, perform}`. Every op/eval wrapper returns an error unless the calling
+/// thread holds it. Blocks while another thread holds it — never call on the main thread.
+///
+/// Panics on nested use from the same thread (it would deadlock).
+pub fn exclusive() -> MlxGuard {
+    try_exclusive().unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// [`exclusive`] that reports nested use as an error instead of panicking.
+pub fn try_exclusive() -> Result<MlxGuard> {
+    if HELD.with(|h| h.get()) {
+        return Err(Error(
+            "ember_mlx::exclusive() is already held by this thread (nested ModelContainer::perform/load)".into(),
+        ));
+    }
+    let guard = EXCLUSIVE.lock().unwrap_or_else(|p| p.into_inner());
+    HELD.with(|h| h.set(true));
+    Ok(MlxGuard { _guard: guard })
 }

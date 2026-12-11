@@ -11,14 +11,15 @@ No dylibs. Cargo `links = "mlx"` exports `DEP_MLX_METALLIB` (= `…/mlx-install/
 ## Metallib (runtime)
 MLX looks for the 3.8 MB JIT metallib in this order: `<exe dir>/mlx.metallib`, `<exe dir>/Resources/mlx.metallib`,
 **`<exe dir>/../Resources/mlx.metallib`** (patch 0004 → app bundle `Contents/Resources/mlx.metallib`), then the
-baked dev fallback `rust/resources/mlx/mlx.metallib` of the build checkout (unbundled tests/tools).
+baked last resort: `rust/resources/mlx/mlx.metallib` of the build checkout for the default build (unbundled tests/tools), a deleted path for `build-mlx.sh --app` (`EMBER_MLX_INSTALL=rust/vendor/build/mlx-install-app`, use it for app bundles).
 `build-app.sh` must copy `rust/resources/mlx/mlx.metallib` to `Contents/Resources/mlx.metallib`.
 
 ## API
 ```rust
 pub mod sys;                      // raw bindgen FFI (mlx_*)
 pub fn init();                    // installs mlx_set_error_handler once (never exits); called by every wrapper
-pub fn exclusive() -> MutexGuard<'static, ()>; // process-wide MLX lock (MLX is not thread-safe)
+pub fn exclusive() -> MlxGuard;   // process-wide MLX lock; every op/eval errors without it; nested use panics
+pub fn try_exclusive() -> Result<MlxGuard>; // nested use → Err
 pub fn metal_is_available() -> bool;
 pub struct Error(pub String);     // message from the MLX error handler
 pub type Result<T, E = Error>;

@@ -1,18 +1,19 @@
 //! safetensors loading (mlx-swift `loadArrays(url:)`: `mlx_load_safetensors` on the CPU stream).
-use crate::{Array, Error, Result, check, cpu, init, sys};
+use crate::{Array, Error, Result, check, cpu, sys};
 use std::ffi::{CStr, CString};
 use std::path::Path;
 
 /// Loads every tensor of one `.safetensors` file (lazy, mmapped by MLX), in file order.
 pub fn load_safetensors(path: &Path) -> Result<Vec<(String, Array)>> {
-    init();
+    crate::ready()?;
+    let cpu = cpu()?;
     let c = CString::new(path.to_str().ok_or_else(|| Error(format!("non-UTF-8 path {}", path.display())))?)
         .map_err(|e| Error(e.to_string()))?;
     let mut out = Vec::new();
     unsafe {
         let mut map = sys::mlx_map_string_to_array_new();
         let mut meta = sys::mlx_map_string_to_string_new();
-        let rc = sys::mlx_load_safetensors(&mut map, &mut meta, c.as_ptr(), cpu());
+        let rc = sys::mlx_load_safetensors(&mut map, &mut meta, c.as_ptr(), cpu);
         let res = check(rc, "mlx_load_safetensors");
         if res.is_ok() {
             let it = sys::mlx_map_string_to_array_iterator_new(map);

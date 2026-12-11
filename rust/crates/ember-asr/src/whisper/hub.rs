@@ -59,7 +59,9 @@ impl PathLock {
 impl Drop for PathLock {
     fn drop(&mut self) {
         let (set, cv) = &*FILES_IN_FLIGHT;
-        set.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.0);
+        set.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.0);
         cv.notify_all();
     }
 }

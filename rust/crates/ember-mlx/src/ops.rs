@@ -192,7 +192,7 @@ pub fn argmax_axis(a: &Array, axis: i32, keepdims: bool) -> Result<Array> {
 
 /// `quantized(w, groupSize:, bits:, mode:)` → (wq, scales, biases?).
 pub fn quantize(w: &Array, group_size: i32, bits: i32, mode: &str) -> Result<(Array, Array, Option<Array>)> {
-    crate::init();
+    crate::ready()?;
     let mode = CString::new(mode).unwrap();
     let mut res = unsafe { sys::mlx_vector_array_new() };
     let rc = unsafe {

@@ -1,5 +1,5 @@
 //! eval / async_eval / synchronize and `mlx_compile` for unary closures.
-use crate::{Array, Result, check, gpu, init, sys};
+use crate::{Array, Result, check, gpu, sys};
 use std::sync::OnceLock;
 
 fn vec_of(arrays: &[&Array]) -> sys::mlx_vector_array {
@@ -9,7 +9,7 @@ fn vec_of(arrays: &[&Array]) -> sys::mlx_vector_array {
 
 /// `eval(arrays)` (blocking).
 pub fn eval(arrays: &[&Array]) -> Result<()> {
-    init();
+    crate::ready()?;
     let v = vec_of(arrays);
     let rc = unsafe { sys::mlx_eval(v) };
     unsafe { sys::mlx_vector_array_free(v) };
@@ -18,7 +18,7 @@ pub fn eval(arrays: &[&Array]) -> Result<()> {
 
 /// `asyncEval(arrays)`.
 pub fn async_eval(arrays: &[&Array]) -> Result<()> {
-    init();
+    crate::ready()?;
     let v = vec_of(arrays);
     let rc = unsafe { sys::mlx_async_eval(v) };
     unsafe { sys::mlx_vector_array_free(v) };
@@ -27,7 +27,7 @@ pub fn async_eval(arrays: &[&Array]) -> Result<()> {
 
 /// `Stream().synchronize()` on this thread's default GPU stream.
 pub fn synchronize() -> Result<()> {
-    init();
+    crate::ready()?;
     check(unsafe { sys::mlx_synchronize(gpu()) }, "mlx_synchronize")
 }
 
@@ -74,7 +74,7 @@ unsafe extern "C" fn trampoline(
 
 /// Applies `body` through a process-wide `mlx_compile(closure, shapeless: true)`.
 pub fn apply_compiled_unary(slot: &CompiledFn, body: UnaryFn, x: &Array) -> Result<Array> {
-    init();
+    crate::ready()?;
     let compiled = slot.0.get_or_init(|| unsafe {
         let f = sys::mlx_closure_new_func_payload(Some(trampoline), body as *mut std::ffi::c_void, None);
         let mut c = sys::mlx_closure_new();

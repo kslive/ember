@@ -185,13 +185,17 @@ impl LiveLLM {
         if top_k > 0 {
             params.top_k = top_k;
         }
-        let res = crate::qos::with_utility(|| {
+        let res = memory::with_utility_qos(|| {
             container.perform(|ctx| self.run_pass(ctx, system, transcript, &params, on_text))
         });
         match res {
             Ok(t) => t,
             Err(e) => {
-                *self.inner.last_error.lock().unwrap() = Some(e);
+                // `None` = aborted during prefill (LlmError::Cancelled): Swift saw that as a
+                // plain early break (no lastError); the partially filled cache is dropped.
+                if e.is_some() {
+                    *self.inner.last_error.lock().unwrap() = e;
+                }
                 self.reset_prompt_cache();
                 String::new()
             }
@@ -206,7 +210,7 @@ impl LiveLLM {
         transcript: &str,
         params: &GenerateParameters,
         on_text: Option<&(dyn Fn(&str) + Send + Sync)>,
-    ) -> Result<String, String> {
+    ) -> Result<String, Option<String>> {
         let t0 = Instant::now();
         let (mut st, epoch) = {
             let mut g = self.inner.prompt.lock().unwrap();
@@ -222,10 +226,10 @@ impl LiveLLM {
         }
         let mut extra = AdditionalContext::new();
         extra.insert("enable_thinking".into(), serde_json::Value::Bool(false));
-        let render = |anchor: usize| -> Result<Vec<u32>, String> {
+        let render = |anchor: usize| -> Result<Vec<u32>, Option<String>> {
             let tail = gdrop_first(transcript, anchor);
             ctx.apply_chat_template(&[ChatMessage::system(system), ChatMessage::user(tail)], Some(&extra))
-                .map_err(|e| format!("{e:?}"))
+                .map_err(|e| Some(format!("{e:?}")))
         };
         let mut tokens = render(st.anchor_chars)?;
         if tokens.len() > REANCHOR_TOKENS {
@@ -262,8 +266,10 @@ impl LiveLLM {
                 }
             }
         });
-        if let Err(e) = out {
-            return Err(format!("{e:?}"));
+        match out {
+            Err(ember_llm::LlmError::Cancelled) => return Err(None),
+            Err(e) => return Err(Some(format!("{e:?}"))),
+            Ok(_) => {}
         }
         if let Some(f) = on_text {
             f(&text);

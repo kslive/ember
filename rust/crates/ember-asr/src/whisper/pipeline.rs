@@ -899,7 +899,10 @@ fn sample(logits: &[f32], temperature: f16, top_k: usize) -> (u32, f32) {
 fn sample_bnns(logits: &[f32], temperature: f16, top_k: usize) -> (u32, f32) {
     let scaled: Vec<f32> = if temperature.to_f32() != 0.0 {
         let alpha = (f16::from_f32(1.0) / temperature).to_f32();
-        logits.iter().map(|&l| f16::from_f32(l * alpha).to_f32()).collect()
+        logits
+            .iter()
+            .map(|&l| f16::from_f32(l * alpha).to_f32())
+            .collect()
     } else {
         logits.to_vec()
     };

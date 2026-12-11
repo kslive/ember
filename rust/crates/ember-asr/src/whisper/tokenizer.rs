@@ -111,16 +111,19 @@ impl WhisperTokenizer {
 
     fn new(tk: tokenizers::Tokenizer, config: &serde_json::Value) -> Self {
         // `TokenizerModel.unknownToken(from:)`: `unk_token.content` or `unk_token` as a string.
-        let unk = config
-            .get("unk_token")
-            .and_then(|u| u.get("content").and_then(|c| c.as_str()).or_else(|| u.as_str()));
+        let unk = config.get("unk_token").and_then(|u| {
+            u.get("content")
+                .and_then(|c| c.as_str())
+                .or_else(|| u.as_str())
+        });
         let unknown_token_id = unk.and_then(|u| tk.token_to_id(u));
         let clean_up_tokenization_spaces = config
             .get("clean_up_tokenization_spaces")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
         // `tokensToIds[token] ?? unknownTokenId` (BPETokenizer.swift:107-109), then the wrapper's constant.
-        let id = |s: &str, fallback: u32| tk.token_to_id(s).or(unknown_token_id).unwrap_or(fallback);
+        let id =
+            |s: &str, fallback: u32| tk.token_to_id(s).or(unknown_token_id).unwrap_or(fallback);
         let special_token_begin = id("<|endoftext|>", 50257);
         let all_language_tokens = LANGUAGE_CODES
             .iter()
@@ -148,7 +151,11 @@ impl WhisperTokenizer {
     /// (Tokenizer.swift:368-381, 436).
     pub(crate) fn decode(&self, ids: &[u32]) -> String {
         let text = self.tk.decode(ids, false).unwrap_or_default();
-        if self.clean_up_tokenization_spaces { clean_up(&text) } else { text }
+        if self.clean_up_tokenization_spaces {
+            clean_up(&text)
+        } else {
+            text
+        }
     }
 
     /// `convertTokenToId`: vocabulary id, else the unknown-token id.
@@ -206,7 +213,12 @@ pub(crate) fn load_tokenizer(
     let hub_folder = hub.local_repo_location(&repo);
     let hub_folder_in_model = HubApi::new(model_folder.to_path_buf()).local_repo_location(&repo);
 
-    let search = [hub_folder, tokenizer_folder.to_path_buf(), model_folder.to_path_buf(), hub_folder_in_model];
+    let search = [
+        hub_folder,
+        tokenizer_folder.to_path_buf(),
+        model_folder.to_path_buf(),
+        hub_folder_in_model,
+    ];
     if let Some(local) = search.iter().find(|f| f.join("tokenizer.json").exists())
         && local_config_usable(local)
         && let Ok(t) = WhisperTokenizer::from_folder(local)
@@ -258,8 +270,14 @@ mod tests {
 
     #[test]
     fn clean_up_matches_swift_transformers_order() {
-        assert_eq!(clean_up(" Hello , world ... ok ? yes !"), " Hello, world... ok? yes!");
-        assert_eq!(clean_up(" I do n't know , it 's fine"), " I don't know, it's fine");
+        assert_eq!(
+            clean_up(" Hello , world ... ok ? yes !"),
+            " Hello, world... ok? yes!"
+        );
+        assert_eq!(
+            clean_up(" I do n't know , it 's fine"),
+            " I don't know, it's fine"
+        );
         assert_eq!(clean_up("a ' b"), "a'b");
     }
 

@@ -12,7 +12,6 @@ pub mod prompts;
 #[rustfmt::skip]
 mod prompts_gen;
 pub mod service;
-mod qos;
 mod text;
 
 pub use deepseek::{ClientError, DeepSeekClient, StreamEvent};

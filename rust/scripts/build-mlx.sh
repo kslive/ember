@@ -3,9 +3,14 @@
 # (the engine inside Ember 1.7.1), without Xcode / the `metal` compiler.
 # Metallib lookup at run time (MLX load_default_library + patch 0004): <exe dir>/mlx.metallib,
 # <exe dir>/Resources/mlx.metallib, <exe dir>/../Resources/mlx.metallib (app bundle:
-# Contents/Resources), then the baked last resort = rust/resources/mlx/mlx.metallib of this checkout
-# (dev fallback for unbundled tests/tools; MLX_METAL_PATH below).
-# Recipe: docs/rust-port/research/ml-stack.md §2.3. Output: rust/vendor/build/mlx-install
+# Contents/Resources), then a baked last-resort path (MLX_METAL_PATH):
+#   default build  -> rust/resources/mlx/mlx.metallib of this checkout (dev fallback for unbundled
+#                     tests/tools); output rust/vendor/build/mlx-install
+#   --app          -> a build-dir path that is deleted after install, so a missing
+#                     Contents/Resources/mlx.metallib cannot be masked on the build machine;
+#                     output rust/vendor/build/mlx-install-app (link it with
+#                     EMBER_MLX_INSTALL=rust/vendor/build/mlx-install-app for app bundles)
+# Recipe: docs/rust-port/research/ml-stack.md §2.3. Output layout:
 #   include/{mlx,mlx/c}  lib/{libmlx.a,libmlxc.a,mlx.metallib}  .ember-mlx-stamp
 #
 # Inputs (all pinned, sha256-verified):
@@ -15,16 +20,25 @@
 #   - metal-cpp_26, nlohmann/json 3.11.3, fmt 12.1.0 (what MLX's CMake would FetchContent)
 #   - rust/resources/mlx/mlx.metallib (JIT-mode metallib from Ember 1.7.1, checked against SHA256SUMS)
 #
-# Idempotent: skips when the stamp (hash of every input) matches. Flags: --force (rebuild), --clean.
-# Offline: set EMBER_MLX_DOWNLOADS=<dir> holding the archives below (same file names).
+# Idempotent: skips when the stamp (hash of every input) matches. Flags: --app, --force (rebuild),
+# --clean (of the selected mode).
+# Offline / mirrors: EMBER_MLX_DOWNLOADS=<dir> is used as the archive cache (pre-seed it with the
+# file names below); EMBER_MLX_MIRROR=<base URL> fetches <base>/<file name> before the upstream URL.
+# Every archive is sha256-verified wherever it came from.
 set -euo pipefail
 
 RUST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENDOR="$RUST_DIR/vendor"
 OUT="$VENDOR/build"
 DL="${EMBER_MLX_DOWNLOADS:-$OUT/downloads}"
-SRC="$OUT/src"
-INSTALL="$OUT/mlx-install"
+MODE=dev
+for a in "$@"; do [ "$a" = "--app" ] && MODE=app; done
+if [ $MODE = app ]; then SUFFIX=-app; else SUFFIX=; fi
+SRC="$OUT/src$SUFFIX"
+INSTALL="$OUT/mlx-install$SUFFIX"
+MLX_BUILD="$OUT/mlx-build$SUFFIX"
+MLXC_BUILD="$OUT/mlxc-build$SUFFIX"
+if [ $MODE = app ]; then METAL_PATH="$MLX_BUILD/no-metallib-fallback"; else METAL_PATH="$RUST_DIR/resources/mlx"; fi
 PATCHES="$VENDOR/mlx-patches"
 METALLIB="$RUST_DIR/resources/mlx/mlx.metallib"
 DEPLOY="${MACOSX_DEPLOYMENT_TARGET:-14.4}"
@@ -46,9 +60,10 @@ ARCHIVES=(
 FORCE=0
 for a in "$@"; do
   case "$a" in
+    --app) ;;
     --force) FORCE=1 ;;
-    --clean) rm -rf "$OUT/src" "$OUT/mlx-build" "$OUT/mlxc-build" "$INSTALL"; echo "build-mlx: cleaned"; exit 0 ;;
-    *) echo "usage: $0 [--force|--clean]" >&2; exit 2 ;;
+    --clean) rm -rf "$SRC" "$MLX_BUILD" "$MLXC_BUILD" "$INSTALL"; echo "build-mlx: cleaned ($MODE)"; exit 0 ;;
+    *) echo "usage: $0 [--app] [--force|--clean]" >&2; exit 2 ;;
   esac
 done
 
@@ -65,7 +80,7 @@ have_lib=$(shasum -a 256 "$METALLIB" | awk '{print $1}')
 stamp=$( {
   cat "${BASH_SOURCE[0]}"
   cat "$PATCHES"/*.patch
-  echo "$have_lib $DEPLOY"
+  echo "$have_lib $DEPLOY $MODE $METAL_PATH"
 } | shasum -a 256 | awk '{print $1}')
 if [ $FORCE = 0 ] && [ -f "$INSTALL/.ember-mlx-stamp" ] && [ "$(cat "$INSTALL/.ember-mlx-stamp")" = "$stamp" ] \
    && [ -f "$INSTALL/lib/libmlx.a" ] && [ -f "$INSTALL/lib/libmlxc.a" ]; then
@@ -79,8 +94,15 @@ for entry in "${ARCHIVES[@]}"; do
   IFS='|' read -r name url sha <<<"$entry"
   f="$DL/$name"
   if [ ! -f "$f" ] || [ "$(shasum -a 256 "$f" | awk '{print $1}')" != "$sha" ]; then
-    echo "build-mlx: fetching $url"
-    curl -fL --retry 3 -o "$f.part" "$url" || die "download failed: $url"
+    ok=0
+    if [ -n "${EMBER_MLX_MIRROR:-}" ]; then
+      echo "build-mlx: fetching ${EMBER_MLX_MIRROR%/}/$name"
+      curl -fL --retry 3 -o "$f.part" "${EMBER_MLX_MIRROR%/}/$name" && ok=1
+    fi
+    if [ $ok = 0 ]; then
+      echo "build-mlx: fetching $url"
+      curl -fL --retry 3 -o "$f.part" "$url" || die "download failed: $url"
+    fi
     mv "$f.part" "$f"
   fi
   got=$(shasum -a 256 "$f" | awk '{print $1}')
@@ -88,7 +110,7 @@ for entry in "${ARCHIVES[@]}"; do
 done
 
 # --- extract (fresh every build: patches apply to pristine sources) ---
-rm -rf "$SRC" "$OUT/mlx-build" "$OUT/mlxc-build" "$INSTALL"
+rm -rf "$SRC" "$MLX_BUILD" "$MLXC_BUILD" "$INSTALL"
 mkdir -p "$SRC"
 tar -xzf "$DL/mlx-$MLX_COMMIT.tar.gz" -C "$SRC" && mv "$SRC/mlx-$MLX_COMMIT" "$SRC/mlx"
 tar -xzf "$DL/mlx-c-$MLXC_COMMIT.tar.gz" -C "$SRC" && mv "$SRC/mlx-c-$MLXC_COMMIT" "$SRC/mlx-c"
@@ -104,30 +126,33 @@ for p in "$PATCHES"/*.patch; do
 done
 
 # --- MLX (static, JIT) ---
-cmake -S "$SRC/mlx" -B "$OUT/mlx-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S "$SRC/mlx" -B "$MLX_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DMLX_METAL_JIT=ON -DBUILD_SHARED_LIBS=OFF -DMLX_BUILD_TESTS=OFF -DMLX_BUILD_EXAMPLES=OFF \
   -DMLX_BUILD_BENCHMARKS=OFF -DMLX_BUILD_PYTHON_BINDINGS=OFF -DMLX_BUILD_GGUF=OFF -DMLX_BUILD_SAFETENSORS=ON \
   -DMLX_PREGENERATED_JIT_DIR="$SRC/mlx-generated" -DMLX_PREBUILT_METALLIB="$METALLIB" \
-  -DMLX_METAL_PATH="$RUST_DIR/resources/mlx" \
+  -DMLX_METAL_PATH="$METAL_PATH" \
   -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
   -DFETCHCONTENT_SOURCE_DIR_METAL_CPP="$SRC/metal-cpp" \
   -DFETCHCONTENT_SOURCE_DIR_JSON="$SRC/json" \
   -DFETCHCONTENT_SOURCE_DIR_FMT="$SRC/fmt" \
   -DCMAKE_INSTALL_PREFIX="$INSTALL"
-cmake --build "$OUT/mlx-build"
-cmake --install "$OUT/mlx-build"
+cmake --build "$MLX_BUILD"
+cmake --install "$MLX_BUILD"
 
 # --- mlx-c (static, against the MLX above) ---
-cmake -S "$SRC/mlx-c" -B "$OUT/mlxc-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S "$SRC/mlx-c" -B "$MLXC_BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOY" -DCMAKE_OSX_ARCHITECTURES=arm64 \
   -DMLX_C_USE_SYSTEM_MLX=ON -DMLX_C_BUILD_EXAMPLES=OFF -DBUILD_SHARED_LIBS=OFF \
   -DMLX_DIR="$INSTALL/share/cmake/MLX" -DCMAKE_INSTALL_PREFIX="$INSTALL"
-cmake --build "$OUT/mlxc-build"
-cmake --install "$OUT/mlxc-build"
+cmake --build "$MLXC_BUILD"
+cmake --install "$MLXC_BUILD"
 
 [ -f "$INSTALL/lib/libmlx.a" ] && [ -f "$INSTALL/lib/libmlxc.a" ] && [ -f "$INSTALL/include/mlx/c/mlx.h" ] \
   || die "install incomplete"
 cp "$METALLIB" "$INSTALL/lib/mlx.metallib"
+if [ $MODE = app ]; then
+  rm -rf "$METAL_PATH"   # the baked last-resort path must not exist (no masking of a missing bundle copy)
+fi
 echo "$stamp" > "$INSTALL/.ember-mlx-stamp"
 echo "build-mlx: done -> $INSTALL"

@@ -183,27 +183,27 @@ impl Array {
 
     /// Evaluates this array (blocking).
     pub fn eval(&self) -> Result<()> {
-        init();
+        crate::ready()?;
         check(unsafe { sys::mlx_array_eval(self.0) }, "mlx_array_eval")
     }
 
     /// `array.item(Int.self)` for an int32 scalar (evaluates).
     pub fn item_i32(&self) -> Result<i32> {
-        init();
+        crate::ready()?;
         let mut v = 0i32;
         check(unsafe { sys::mlx_array_item_int32(&mut v, self.0) }, "mlx_array_item_int32")?;
         Ok(v)
     }
 
     pub fn item_u32(&self) -> Result<u32> {
-        init();
+        crate::ready()?;
         let mut v = 0u32;
         check(unsafe { sys::mlx_array_item_uint32(&mut v, self.0) }, "mlx_array_item_uint32")?;
         Ok(v)
     }
 
     pub fn item_f32(&self) -> Result<f32> {
-        init();
+        crate::ready()?;
         let mut v = 0f32;
         check(unsafe { sys::mlx_array_item_float32(&mut v, self.0) }, "mlx_array_item_float32")?;
         Ok(v)

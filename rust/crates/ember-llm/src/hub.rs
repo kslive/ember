@@ -13,7 +13,7 @@ pub struct RepoFile {
     pub size: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct RepoInfo {
     siblings: Vec<RepoFile>,
 }
@@ -40,8 +40,38 @@ pub fn filter_files(files: Vec<RepoFile>) -> Vec<RepoFile> {
 pub fn files(repo: &str, cancel: &CancelToken) -> Result<Vec<RepoFile>, LlmError> {
     let url = format!("https://huggingface.co/api/models/{repo}?blobs=true");
     let resp = http::send_cancellable(Request::get(url), cancel).map_err(http_err)?;
-    let info: RepoInfo = serde_json::from_slice(&resp.body).map_err(|e| LlmError::Http(format!("repo listing: {e}")))?;
+    let info: RepoInfo = serde_json::from_slice(&resp.body).map_err(|e| decoding_error(&e))?;
     Ok(filter_files(info.siblings))
+}
+
+/// `DecodingError.localizedDescription`: keyNotFound/valueNotFound → "…it is missing.",
+/// typeMismatch/dataCorrupted → "…isn’t in the correct format."
+fn decoding_error(e: &serde_json::Error) -> LlmError {
+    let msg = e.to_string();
+    if msg.starts_with("missing field") || msg.starts_with("invalid type: null") {
+        LlmError::Http("The data couldn’t be read because it is missing.".into())
+    } else {
+        LlmError::Http("The data couldn’t be read because it isn’t in the correct format.".into())
+    }
+}
+
+/// Foundation-style text for a failed `createDirectory` / `moveItem` of `path`.
+fn file_error(path: &Path, e: std::io::Error) -> LlmError {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    LlmError::Http(match e.kind() {
+        std::io::ErrorKind::PermissionDenied => {
+            format!("You don’t have permission to save the file “{name}” in the folder “{folder}”.")
+        }
+        std::io::ErrorKind::StorageFull => {
+            format!("The file “{name}” couldn’t be saved because there isn’t enough space.")
+        }
+        _ => format!("The file “{name}” couldn’t be saved in the folder “{folder}”."),
+    })
 }
 
 /// `HubFetch.download(repo:into:)`: sequential; skips files whose on-disk size equals the
@@ -49,7 +79,7 @@ pub fn files(repo: &str, cancel: &CancelToken) -> Result<Vec<RepoFile>, LlmError
 /// Cancellation is checked before each file (`Task.checkCancellation()`) and aborts the
 /// in-flight transfer.
 pub fn download(repo: &str, dir: &Path, cancel: &CancelToken) -> Result<(), LlmError> {
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).map_err(|e| file_error(dir, e))?;
     for file in files(repo, cancel)? {
         if cancel.is_cancelled() {
             return Err(LlmError::Cancelled);
@@ -68,13 +98,14 @@ pub fn download(repo: &str, dir: &Path, cancel: &CancelToken) -> Result<(), LlmE
             return Err(LlmError::BadServerResponse);
         }
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent).map_err(|e| file_error(parent, e))?;
         }
         let _ = std::fs::remove_file(&dest);
         if std::fs::rename(&tmp, &dest).is_err() {
             // `moveItem` across volumes = copy + delete.
-            std::fs::copy(&tmp, &dest)?;
+            let copied = std::fs::copy(&tmp, &dest);
             let _ = std::fs::remove_file(&tmp);
+            copied.map_err(|e| file_error(&dest, e))?;
         }
     }
     Ok(())
@@ -116,5 +147,13 @@ mod tests {
         std::fs::write(dir.join("model.safetensors"), "").unwrap();
         assert!(is_downloaded(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn listing_errors_use_swift_decoding_text() {
+        let missing = serde_json::from_str::<RepoInfo>("{}").unwrap_err();
+        assert_eq!(decoding_error(&missing).to_string(), "The data couldn’t be read because it is missing.");
+        let bad = serde_json::from_str::<RepoInfo>("<html>").unwrap_err();
+        assert_eq!(decoding_error(&bad).to_string(), "The data couldn’t be read because it isn’t in the correct format.");
     }
 }

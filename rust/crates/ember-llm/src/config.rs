@@ -100,6 +100,9 @@ pub struct Qwen3Configuration {
     pub rope_theta: f32,
     pub head_dim: i32,
     pub rope_scaling: Option<Value>,
+    /// RoPE `scale` from `initializeRope` (`RoPEUtils.swift:427-434`): 1, or `1 / factor` for
+    /// `rope_scaling.type == "linear"`.
+    pub rope_scale: f32,
     pub tie_word_embeddings: bool,
     pub max_position_embeddings: i32,
 }
@@ -117,11 +120,25 @@ impl Qwen3Configuration {
                 .ok_or_else(|| LlmError::Config(format!("config.json: missing or invalid {k}")))
         };
         let rope_scaling = json.get("rope_scaling").filter(|v| !v.is_null()).cloned();
-        if let Some(rs) = &rope_scaling {
-            // Ember's catalog is all `rope_scaling: null`; mlx-swift-lm's scaled RoPE variants
-            // are not ported (PORTING_NOTES.md).
-            return Err(LlmError::Config(format!("unsupported rope_scaling {rs}")));
-        }
+        // initializeRope: type = (config["type"] ?? config["rope_type"]) if it is a string, else
+        // "default"; default/linear → plain RoPE; other types are not ported (Ember's catalog is
+        // all `rope_scaling: null`).
+        let rope_type = rope_scaling
+            .as_ref()
+            .and_then(|rs| rs.get("type").or_else(|| rs.get("rope_type")))
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned();
+        let rope_scale = match rope_type.as_str() {
+            "default" => 1.0,
+            "linear" => {
+                let factor = rope_scaling.as_ref().and_then(|rs| rs.get("factor")).and_then(|f| {
+                    f.as_f64().or_else(|| f.as_str().and_then(|s| s.parse::<f64>().ok()))
+                });
+                factor.map(|f| 1.0 / f as f32).unwrap_or(1.0)
+            }
+            other => return Err(LlmError::Config(format!("unsupported rope_scaling type {other}"))),
+        };
         Ok(Qwen3Configuration {
             hidden_size: req_i("hidden_size")? as i32,
             hidden_layers: req_i("num_hidden_layers")? as usize,
@@ -133,6 +150,7 @@ impl Qwen3Configuration {
             rope_theta: json.get("rope_theta").and_then(Value::as_f64).map(|v| v as f32).unwrap_or(1_000_000.0),
             head_dim: req_i("head_dim")? as i32,
             rope_scaling,
+            rope_scale,
             tie_word_embeddings: json.get("tie_word_embeddings").and_then(Value::as_bool).unwrap_or(false),
             max_position_embeddings: json.get("max_position_embeddings").and_then(Value::as_i64).unwrap_or(32768)
                 as i32,

@@ -8,3 +8,25 @@ publish.workspace = true
 
 [dependencies]
 ember-platform = { workspace = true }
+objc2 = { workspace = true }
+block2 = { workspace = true }
+objc2-foundation = { workspace = true }
+objc2-app-kit = { workspace = true }
+objc2-quartz-core = { workspace = true }
+objc2-core-foundation = { workspace = true }
+objc2-core-graphics = { workspace = true }
+objc2-core-text = { workspace = true }
+objc2-core-image = { workspace = true }
+objc2-web-kit = { workspace = true }
+objc2-metal = "0.3"
+serde_json = { workspace = true }
+png = "0.18"
+
+
+[[example]]
+name = "native-demo"
+path = "examples/native_demo.rs"
+
+[[example]]
+name = "calib-field"
+path = "examples/calib_field.rs"

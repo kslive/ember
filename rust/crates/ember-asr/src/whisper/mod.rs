@@ -2,7 +2,7 @@
 //! swift-transformers Hub client, lazy CoreML load, mel → encoder → KV-cached decoder, timestamp rules,
 //! temperature fallback, segment seeking, VAD chunking). Same `.mlmodelc` files, same directories, same
 //! tokens on the deterministic (T=0) path. API mirrors `WhisperKit` as `TranscriptionService.swift`
-//! drives it; see `crates/ember-asr/API.md` (## whisper) and `src/whisper/PORTING_NOTES.md`.
+//! drives it; see `src/whisper/API.md` (linked from `crates/ember-asr/API.md`) and `src/whisper/PORTING_NOTES.md`.
 
 mod accel;
 mod audio;
@@ -256,8 +256,9 @@ impl WhisperKit {
                                     p.window_id = window_id;
                                     callback.and_then(|cb| cb(&p))
                                 };
-                                let batched_ref: &(dyn Fn(&TranscriptionProgress) -> Option<bool> + Sync) =
-                                    &batched;
+                                let batched_ref: &(
+                                     dyn Fn(&TranscriptionProgress) -> Option<bool> + Sync
+                                 ) = &batched;
                                 self.run_transcribe_task(
                                     samples,
                                     options,

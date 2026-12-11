@@ -61,8 +61,17 @@ pub struct TokenIterator<'a> {
 }
 
 impl<'a> TokenIterator<'a> {
-    /// `TokenIterator(input:model:cache:parameters:)`; `prompt` must be non-empty.
-    pub fn new(model: &'a Qwen3Model, prompt: &[u32], cache: &'a mut PromptCache, p: &GenerateParameters) -> MlxResult<Self> {
+    /// `TokenIterator(input:model:cache:parameters:)`; `prompt` must be non-empty. Returns
+    /// `Ok(None)` when `abort` is set before or between prefill chunks (Ember addition: lets a
+    /// pending `LiveLLM` load/prewarm skip a long prefill; the cache is then partially filled
+    /// and must be discarded by the caller).
+    pub fn new(
+        model: &'a Qwen3Model,
+        prompt: &[u32],
+        cache: &'a mut PromptCache,
+        p: &GenerateParameters,
+        abort: &AtomicBool,
+    ) -> MlxResult<Option<Self>> {
         let processor = processor_from_parameters(p)?;
         let sampler = Sampler::from_parameters(p)?;
         let ids: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
@@ -80,21 +89,26 @@ impl<'a> TokenIterator<'a> {
             prompt_prefill_time: Duration::ZERO,
         };
         let t = Instant::now();
-        it.prepare(&ids, p.prefill_step_size)?;
+        if !it.prepare(&ids, p.prefill_step_size, abort)? {
+            return Ok(None);
+        }
         it.prompt_prefill_time = t.elapsed();
-        Ok(it)
+        Ok(Some(it))
     }
 
     /// `prepare(input:windowSize:)` + `LLMModel.prepare`: while more than `step` tokens remain,
     /// run a `step`-token chunk and `asyncEval` the caches; `eval` once; then the remaining
     /// tokens (incl. the last) go through `step(previous:)` which samples token 1.
-    fn prepare(&mut self, ids: &[i32], prefill_step: usize) -> MlxResult<()> {
+    fn prepare(&mut self, ids: &[i32], prefill_step: usize, abort: &AtomicBool) -> MlxResult<bool> {
         if let Some(proc) = &mut self.processor {
             proc.prompt(&self.y)?;
         }
         let step = prefill_step.max(1);
         let mut pos = 0usize;
         while ids.len() - pos > step {
+            if abort.load(Ordering::SeqCst) {
+                return Ok(false);
+            }
             let chunk = Array::from_i32(&ids[pos..pos + step], &[1, step as i32]);
             let _logits = self.model.forward(&chunk, self.cache)?;
             transforms::async_eval(&self.cache.inner_state())?;
@@ -105,7 +119,7 @@ impl<'a> TokenIterator<'a> {
         let token = self.step(&rest)?;
         self.y = token;
         transforms::async_eval(&[&self.y])?;
-        Ok(())
+        Ok(true)
     }
 
     /// `step(previous:)`: forward `previous[newAxis]`, maybe quantize the KV cache, sample.
@@ -186,7 +200,12 @@ pub fn generate(
     if prompt.is_empty() {
         return Err(LlmError::Mlx("empty prompt".into()));
     }
-    let mut iterator = TokenIterator::new(model, prompt, cache, params)?;
+    if abort.load(Ordering::SeqCst) {
+        return Err(LlmError::Cancelled);
+    }
+    let Some(mut iterator) = TokenIterator::new(model, prompt, cache, params, abort)? else {
+        return Err(LlmError::Cancelled);
+    };
     let mut start = Instant::now();
     let mut prompt_time: Option<Duration> = None;
     let mut detokenizer = NaiveStreamingDetokenizer::new(|ids: &[u32]| tokenizer.decode(ids));

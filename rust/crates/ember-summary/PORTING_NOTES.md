@@ -29,7 +29,7 @@ Prompt texts: `gen/gen_prompts.py` → `src/prompts_gen.rs` (re-run after any Sw
 - Grapheme counts via unicode-segmentation; `CharacterSet.alphanumerics` = `char::is_alphanumeric || combining mark`.
 
 ## Threading / cancellation model (structural deviations, same observable behavior)
-- Generation runs on the calling worker thread inside `ModelContainer::perform`, wrapped at `QOS_CLASS_UTILITY` (Swift: `Task.detached(priority: .utility)`).
+- Generation runs on the calling worker thread inside `ModelContainer::perform`, wrapped in `ember_llm::memory::with_utility_qos` (QOS_CLASS_UTILITY, prior QoS restored) (Swift: `Task.detached(priority: .utility)`).
 - Swift task cancellation → explicit `CancelToken` on `list_models`/`chat`/`resolve_model`/`summarize_cloud`/`ensure_loaded` (HTTP via `send_cancellable`; `complete_summary` checks it before the 65 536 retry; the token reaches the hub download).
 - Live watchdog (`deadlined`): on timeout cancels the stream + `LiveLLM::request_abort`, then WAITS for the pass thread like Swift's task group — `in_flight` stays held and the cloud error text written by the cancelled pass is visible before the first-failure toast/log.
 - `upsert` re-checks `pass == pass_id` under the state lock (Swift: MainActor serialization).

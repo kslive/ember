@@ -496,7 +496,7 @@ impl SummaryService {
         let user = format!("{user_prompt}\n\n/no_think");
         let params = summary_parameters(max_tokens);
         let abort = self.inner.abort_requested.clone();
-        let res = crate::qos::with_utility(|| {
+        let res = memory::with_utility_qos(|| {
             container.perform(|ctx| {
                 ctx.generate_chat(
                     &[ChatMessage::system(system), ChatMessage::user(user)],
@@ -509,6 +509,8 @@ impl SummaryService {
         });
         match res {
             Ok(out) => out.text,
+            // Abort before/within prefill: Swift's loop just broke with no text (no error status).
+            Err(ember_llm::LlmError::Cancelled) => String::new(),
             Err(e) => {
                 self.set_status(SummaryStatus::Error(e.to_string()));
                 String::new()

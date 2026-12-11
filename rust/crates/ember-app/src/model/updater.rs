@@ -1,0 +1,131 @@
+//! `@StateObject UpdaterService` (EmberApp.swift:52) as a main-thread view model: mirrors
+//! `phase` / `whatsNew` / `autoUpdate` into published state and forwards the actions
+//! (ember-updater API.md "App wiring"). `service == None` = updater disabled for this build
+//! (dev flavor without `EMBER_UPDATE_FEED`): the UI then behaves as if idle.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use ember_core::AppLanguage;
+use ember_platform::main_thread::run_on_main;
+use ember_updater::{ReleaseNotes, UpdaterEvent, UpdaterPhase, UpdaterService, WhatsNew};
+
+use super::state::State;
+
+thread_local! {
+    static UPDATERS: RefCell<HashMap<u64, Weak<UpdaterModel>>> = RefCell::new(HashMap::new());
+}
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+pub struct UpdaterModel {
+    service: RefCell<Option<UpdaterService>>,
+    phase: State<UpdaterPhase>,
+    whats_new: State<Option<WhatsNew>>,
+    auto_update: State<bool>,
+}
+
+impl UpdaterModel {
+    /// `UpdaterService()` — production service (init steps, 30-min timer, 1.5 s cold-launch
+    /// check, What's New loading). Main thread.
+    pub fn system() -> Rc<UpdaterModel> {
+        let key = NEXT.fetch_add(1, Ordering::SeqCst);
+        let model = Rc::new(UpdaterModel {
+            service: RefCell::new(None),
+            phase: State::new(UpdaterPhase::Idle),
+            whats_new: State::new(None),
+            auto_update: State::new(false),
+        });
+        UPDATERS.with(|u| u.borrow_mut().insert(key, Rc::downgrade(&model)));
+        let sink = Arc::new(move |ev: UpdaterEvent| {
+            run_on_main(move || {
+                let m = UPDATERS.with(|u| u.borrow().get(&key).and_then(Weak::upgrade));
+                if let Some(m) = m {
+                    m.apply(ev);
+                }
+            });
+        });
+        if let Some(service) = UpdaterService::system(sink) {
+            model.phase.set(service.phase());
+            model.whats_new.set(service.whats_new());
+            model.auto_update.set(service.auto_update());
+            *model.service.borrow_mut() = Some(service);
+        }
+        model
+    }
+
+    fn apply(&self, ev: UpdaterEvent) {
+        match ev {
+            UpdaterEvent::Phase(p) => self.phase.set(p),
+            UpdaterEvent::WhatsNew(w) => self.whats_new.set(w),
+            UpdaterEvent::AutoUpdate(b) => self.auto_update.set(b),
+        }
+    }
+
+    fn with(&self, f: impl FnOnce(&UpdaterService)) {
+        if let Some(s) = self.service.borrow().as_ref() {
+            f(s);
+        }
+    }
+
+    /// Updater compiled in and enabled for this build.
+    pub fn is_enabled(&self) -> bool {
+        self.service.borrow().is_some()
+    }
+    /// `phase` (Home pill, Settings › Updates).
+    pub fn phase(&self) -> UpdaterPhase {
+        self.phase.get()
+    }
+    /// `whatsNew` payload.
+    pub fn whats_new(&self) -> Option<WhatsNew> {
+        self.whats_new.get()
+    }
+    /// What's New body for the UI language (`ReleaseNotes.localizedSection`).
+    pub fn whats_new_text(&self, lang: AppLanguage) -> Option<(String, String)> {
+        self.whats_new.with(|w| w.as_ref().map(|w| (w.version.clone(), ReleaseNotes::localized_section(&w.body, lang))))
+    }
+    /// `autoUpdate`.
+    pub fn auto_update(&self) -> bool {
+        self.auto_update.get()
+    }
+    pub fn set_auto_update(&self, on: bool) {
+        self.with(|s| s.set_auto_update(on));
+    }
+    pub fn current_version(&self) -> String {
+        self.service
+            .borrow()
+            .as_ref()
+            .map(|s| s.current_version())
+            .or_else(|| ember_platform::workspace::main_bundle_info_string("CFBundleShortVersionString"))
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+    }
+    pub fn last_check(&self) -> Option<SystemTime> {
+        self.service.borrow().as_ref().and_then(|s| s.last_check())
+    }
+    /// Main window `.task { if onboarded { updater.checkInBackground() } }`.
+    pub fn check_in_background(&self) {
+        self.with(|s| s.check_in_background());
+    }
+    /// Settings "Check for updates".
+    pub fn check_now(&self) {
+        self.with(|s| s.check_now());
+    }
+    /// Banner / Settings "Download" (only in `Available`).
+    pub fn update(&self) {
+        self.with(|s| s.update());
+    }
+    /// "Restart" (arms the swap helper and terminates).
+    pub fn restart(&self) {
+        self.with(|s| s.restart());
+    }
+    pub fn dismiss_whats_new(&self) {
+        self.with(|s| s.dismiss_whats_new());
+    }
+    /// `NSApplicationDidBecomeActive` observer.
+    pub fn did_become_active(&self) {
+        self.with(|s| s.did_become_active());
+    }
+}

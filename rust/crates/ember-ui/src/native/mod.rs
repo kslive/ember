@@ -1,0 +1,388 @@
+//! Integration point for AppKit-backed views (`NativeSpec`), menus, SF Symbol / image rendering.
+//! Concrete controls (text fields, pickers, web view, popovers, windows…) live in `crate::appkit`.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject};
+use objc2::{define_class, msg_send, sel, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSColor, NSColorSpace, NSGraphicsContext, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSView};
+use objc2_core_foundation::{CFRetained, CGRect};
+use objc2_core_graphics::{CGBlendMode, CGContext, CGImage};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+
+use crate::color::{Color, ColorScheme};
+use crate::env::Env;
+use crate::events::{Key, KeyEquivalent, KeyPressResult, Modifiers};
+use crate::font::Font;
+use crate::geometry::{ceil_to_pixel, Proposal, Size};
+use crate::state::Binding;
+use crate::view::{native, ImageSource, View};
+
+pub mod scroll;
+
+/// Context handed to a native view on mount/update: inherited environment + focus/submit/key
+/// bindings collected from `.focused`, `.on_submit`, `.on_key_press`, `.disabled` above it.
+#[derive(Clone, Default)]
+pub struct NativeCx {
+    pub env: Option<Env>,
+    pub enabled: bool,
+    pub focused: Option<Binding<bool>>,
+    pub on_submit: Option<Rc<dyn Fn()>>,
+    pub key_press: Vec<(Key, Rc<dyn Fn() -> KeyPressResult>)>,
+}
+
+impl NativeCx {
+    pub fn scheme(&self) -> ColorScheme {
+        self.env.as_ref().map(|e| e.color_scheme).unwrap_or_default()
+    }
+    pub fn font(&self) -> Font {
+        self.env.as_ref().and_then(|e| e.font.clone()).unwrap_or_else(Font::body)
+    }
+    /// Foreground colour (`Color.primary` when unset / non-colour paint).
+    pub fn foreground(&self) -> Color {
+        self.env.as_ref().and_then(|e| e.foreground_paint().as_color()).unwrap_or(Color::PRIMARY)
+    }
+    /// Invokes the `.on_key_press` handler for `k`, if any.
+    pub fn key_press(&self, k: Key) -> KeyPressResult {
+        for (kk, f) in &self.key_press {
+            if *kk == k {
+                return f();
+            }
+        }
+        KeyPressResult::Ignored
+    }
+}
+
+/// An AppKit view hosted in the ember-ui tree (SwiftUI `NSViewRepresentable`).
+///
+/// Lifecycle: the host calls `make` once per identity (or when `kind` changes), then `update`
+/// after every render with the latest context, sets the view frame from layout (host
+/// coordinates, flipped) and z-orders it among ember-ui content. `size_that_fits` is the layout
+/// contract (SwiftUI `sizeThatFits`).
+pub trait NativeSpec {
+    /// Reuse key: a mounted view is reused while the kind stays the same.
+    fn kind(&self) -> &'static str;
+    fn make(&self, cx: &NativeCx) -> Retained<NSView>;
+    fn update(&self, view: &NSView, cx: &NativeCx);
+    fn size_that_fits(&self, p: Proposal, env: &Env) -> Size;
+    /// Called once when the view leaves the tree (before `removeFromSuperview`).
+    fn unmount(&self, _view: &NSView) {}
+}
+
+/// Public constructor for native views (`NativeView::new(spec)`).
+pub struct NativeView;
+
+impl NativeView {
+    #[allow(clippy::new_ret_no_self)]
+    pub fn new(spec: Rc<dyn NativeSpec>) -> View {
+        native(spec)
+    }
+}
+
+/// Closure-based `NSViewRepresentable`.
+pub struct ClosureNative {
+    pub kind: &'static str,
+    pub make: Box<dyn Fn(&NativeCx) -> Retained<NSView>>,
+    pub update: Box<dyn Fn(&NSView, &NativeCx)>,
+    pub size: Box<dyn Fn(Proposal, &Env) -> Size>,
+}
+
+impl NativeSpec for ClosureNative {
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+    fn make(&self, cx: &NativeCx) -> Retained<NSView> {
+        (self.make)(cx)
+    }
+    fn update(&self, view: &NSView, cx: &NativeCx) {
+        (self.update)(view, cx)
+    }
+    fn size_that_fits(&self, p: Proposal, env: &Env) -> Size {
+        (self.size)(p, env)
+    }
+}
+
+// ---------------------------------------------------------------- menus
+
+/// A menu entry for context menus, status-item menus and the app menu.
+#[derive(Clone)]
+pub struct MenuItem {
+    pub title: String,
+    pub action: Option<Rc<dyn Fn()>>,
+    pub key: Option<(KeyEquivalent, Modifiers)>,
+    pub enabled: bool,
+    pub checked: bool,
+    pub destructive: bool,
+    pub separator: bool,
+    pub submenu: Option<Vec<MenuItem>>,
+    /// Standard selector sent down the responder chain (e.g. `terminate:`, `copy:`).
+    pub selector: Option<&'static str>,
+}
+
+impl MenuItem {
+    pub fn action(title: &str, f: impl Fn() + 'static) -> MenuItem {
+        MenuItem { title: title.into(), action: Some(Rc::new(f)), key: None, enabled: true, checked: false, destructive: false, separator: false, submenu: None, selector: None }
+    }
+    /// SwiftUI `Button(role: .destructive)` in a menu.
+    pub fn destructive(title: &str, f: impl Fn() + 'static) -> MenuItem {
+        let mut m = MenuItem::action(title, f);
+        m.destructive = true;
+        m
+    }
+    pub fn separator() -> MenuItem {
+        MenuItem { title: String::new(), action: None, key: None, enabled: true, checked: false, destructive: false, separator: true, submenu: None, selector: None }
+    }
+    pub fn submenu(title: &str, items: Vec<MenuItem>) -> MenuItem {
+        MenuItem { title: title.into(), action: None, key: None, enabled: true, checked: false, destructive: false, separator: false, submenu: Some(items), selector: None }
+    }
+    /// Item sending a standard AppKit action (`"terminate:"`, `"hide:"`, `"copy:"`, …) to the
+    /// first responder / NSApp.
+    pub fn standard(title: &str, selector: &'static str) -> MenuItem {
+        MenuItem { title: title.into(), action: None, key: None, enabled: true, checked: false, destructive: false, separator: false, submenu: None, selector: Some(selector) }
+    }
+    pub fn key(mut self, k: KeyEquivalent, m: Modifiers) -> MenuItem {
+        self.key = Some((k, m));
+        self
+    }
+    pub fn enabled(mut self, e: bool) -> MenuItem {
+        self.enabled = e;
+        self
+    }
+    pub fn checked(mut self, c: bool) -> MenuItem {
+        self.checked = c;
+        self
+    }
+}
+
+pub struct ActionIvars {
+    f: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+define_class!(
+    /// Target object forwarding `fire:` to a Rust closure (menu items, controls).
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "EmberUIActionTarget"]
+    #[ivars = ActionIvars]
+    pub struct ActionTarget;
+
+    impl ActionTarget {
+        #[unsafe(method(fire:))]
+        fn fire(&self, _sender: Option<&AnyObject>) {
+            let f = self.ivars().f.borrow().clone();
+            if let Some(f) = f {
+                f();
+            }
+        }
+    }
+);
+
+impl ActionTarget {
+    pub fn new(mtm: MainThreadMarker, f: Rc<dyn Fn()>) -> Retained<ActionTarget> {
+        let this = ActionTarget::alloc(mtm).set_ivars(ActionIvars { f: RefCell::new(Some(f)) });
+        unsafe { msg_send![super(this), init] }
+    }
+    pub fn set(&self, f: Option<Rc<dyn Fn()>>) {
+        *self.ivars().f.borrow_mut() = f;
+    }
+    pub fn action() -> objc2::runtime::Sel {
+        sel!(fire:)
+    }
+}
+
+thread_local! {
+    /// Targets must outlive their menus; menus are rebuilt per presentation so a bounded pool is kept.
+    static TARGETS: RefCell<Vec<Retained<ActionTarget>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Builds an `NSMenu` from items (targets retained by ember-ui).
+pub fn build_menu(items: &[MenuItem]) -> Retained<NSMenu> {
+    let mtm = MainThreadMarker::new().expect("main thread");
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    for it in items {
+        menu.addItem(&build_item(mtm, it));
+    }
+    menu
+}
+
+fn build_item(mtm: MainThreadMarker, it: &MenuItem) -> Retained<NSMenuItem> {
+    if it.separator {
+        return NSMenuItem::separatorItem(mtm);
+    }
+    let key = it.key.map(|(k, _)| k.ns_string()).unwrap_or_default();
+    let sel = match (&it.action, it.selector) {
+        (Some(_), _) => Some(ActionTarget::action()),
+        (None, Some(s)) => Some(objc2::runtime::Sel::register(&std::ffi::CString::new(s).unwrap())),
+        _ => None,
+    };
+    // SAFETY: standard initializer.
+    let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(&it.title), sel, &NSString::from_str(&key)) };
+    if let Some((_, m)) = it.key {
+        item.setKeyEquivalentModifierMask(m.to_ns());
+    }
+    if let Some(f) = &it.action {
+        let t = ActionTarget::new(mtm, f.clone());
+        unsafe { item.setTarget(Some(&t)) };
+        TARGETS.with(|ts| {
+            let mut ts = ts.borrow_mut();
+            if ts.len() > 4096 {
+                ts.drain(..2048);
+            }
+            ts.push(t);
+        });
+    }
+    item.setEnabled(it.enabled);
+    if it.checked {
+        item.setState(objc2_app_kit::NSControlStateValueOn);
+    }
+    if let Some(sub) = &it.submenu {
+        let m = build_menu(sub);
+        m.setTitle(&NSString::from_str(&it.title));
+        item.setSubmenu(Some(&m));
+    }
+    item
+}
+
+// ---------------------------------------------------------------- colours / images
+
+/// `NSColor.controlAccentColor` in sRGB (SwiftUI's default tint, used for markdown links).
+pub fn system_accent_color() -> Color {
+    let Some(_mtm) = MainThreadMarker::new() else { return Color::srgb(0.0, 0.478, 1.0, 1.0) };
+    let c = NSColor::controlAccentColor();
+    match c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
+        Some(s) => Color::srgb(s.redComponent(), s.greenComponent(), s.blueComponent(), s.alphaComponent()),
+        None => Color::srgb(0.0, 0.478, 1.0, 1.0),
+    }
+}
+
+fn symbol_image(name: &str, point_size: f64, weight: f64) -> Option<Retained<NSImage>> {
+    let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?;
+    let cfg = NSImageSymbolConfiguration::configurationWithPointSize_weight(point_size, weight);
+    img.imageWithSymbolConfiguration(&cfg)
+}
+
+thread_local! {
+    static SYMBOL_METRICS: RefCell<HashMap<(String, u64, u64), (Size, f64)>> = RefCell::new(HashMap::new());
+}
+
+/// (size, baseline from top) of `Image(systemName:)` with `font` (calibrated with the probe).
+pub fn symbol_metrics(name: &str, font: &Font) -> (Size, f64) {
+    let weight = font.weight.map(|w| w.ns_value()).unwrap_or(0.0);
+    let k = (name.to_string(), font.size.to_bits(), weight.to_bits());
+    if let Some(v) = SYMBOL_METRICS.with(|m| m.borrow().get(&k).copied()) {
+        return v;
+    }
+    let v = match symbol_image(name, font.size, weight) {
+        Some(img) => {
+            let s = img.size();
+            let ar = img.alignmentRect();
+            let size = Size::new(ceil_to_pixel(s.width, 2.0), ceil_to_pixel(s.height, 2.0));
+            // Baseline: the font baseline sits at the bottom of the alignment rect minus the
+            // descent-like inset AppKit reports through the alignment rect origin.
+            let baseline = ceil_to_pixel(s.height - ar.origin.y, 2.0);
+            (size, baseline)
+        }
+        None => (Size::ZERO, 0.0),
+    };
+    SYMBOL_METRICS.with(|m| m.borrow_mut().insert(k, v));
+    v
+}
+
+pub fn file_image_size(path: &str) -> Size {
+    let Some(_mtm) = MainThreadMarker::new() else { return Size::ZERO };
+    match NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path)) {
+        Some(i) => {
+            let s = i.size();
+            Size::new(s.width, s.height)
+        }
+        None => Size::ZERO,
+    }
+}
+
+/// Rasterises an image source (SF Symbols tinted with `tint`) at `scale`.
+pub(crate) fn render_image(source: &ImageSource, size: Size, point_size: f64, weight: f64, tint: Option<&Color>, scheme: ColorScheme, scale: f64) -> Option<CFRetained<CGImage>> {
+    let img: Retained<NSImage> = match source {
+        ImageSource::System(name) => symbol_image(name, point_size, weight)?,
+        ImageSource::Ns(i) => i.clone(),
+        ImageSource::File(p) => NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(p))?,
+    };
+    let (w, h) = ((size.width * scale).ceil() as usize, (size.height * scale).ceil() as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let ctx = crate::gfx::bitmap_context(w, h);
+    CGContext::scale_ctm(Some(&ctx), scale, scale);
+    let gc = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&gc));
+    let is = img.size();
+    // Centre the image in the slot (symbols: slot == image size).
+    let r = NSRect::new(NSPoint::new((size.width - is.width) / 2.0, (size.height - is.height) / 2.0), NSSize::new(is.width, is.height));
+    let r = if matches!(source, ImageSource::System(_)) { r } else { NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width, size.height)) };
+    img.drawInRect(r);
+    NSGraphicsContext::restoreGraphicsState_class();
+    if let (Some(t), true) = (tint, matches!(source, ImageSource::System(_)) || img.isTemplate()) {
+        let [cr, cg, cb, ca] = t.resolve(scheme);
+        CGContext::set_blend_mode(Some(&ctx), CGBlendMode::SourceIn);
+        CGContext::set_rgb_fill_color(Some(&ctx), cr, cg, cb, ca);
+        CGContext::fill_rect(Some(&ctx), CGRect { origin: objc2_core_foundation::CGPoint { x: 0.0, y: 0.0 }, size: objc2_core_foundation::CGSize { width: size.width, height: size.height } });
+    }
+    Some(crate::gfx::context_image(&ctx))
+}
+
+
+/// `NSColor.selectedTextBackgroundColor` per scheme (text selection highlight).
+pub(crate) fn selection_color(scheme: ColorScheme) -> [f64; 4] {
+    let c = NSColor::selectedTextBackgroundColor();
+    let appearance = objc2_app_kit::NSAppearance::appearanceNamed(unsafe {
+        if scheme == ColorScheme::Dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua }
+    });
+    let out = std::cell::Cell::new([0.7, 0.84, 1.0, 1.0]);
+    if let Some(a) = appearance {
+        a.performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+            if let Some(s) = c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()) {
+                out.set([s.redComponent(), s.greenComponent(), s.blueComponent(), s.alphaComponent()]);
+            }
+        }));
+    }
+    out.get()
+}
+
+/// Puts `text` on the general pasteboard as a plain string.
+pub(crate) fn copy_to_pasteboard(text: &str) {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: static pasteboard type constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { objc2_app_kit::NSPasteboardTypeString });
+}
+
+/// Rasterises a native control offscreen (snapshot mode): the view is made/updated from its spec,
+/// sized to `size` and drawn with `displayRectIgnoringOpacity:inContext:` under `scheme`'s
+/// appearance.
+pub(crate) fn render_native_image(spec: &Rc<dyn NativeSpec>, cx: &NativeCx, size: Size, scheme: ColorScheme, scale: f64) -> Option<CFRetained<CGImage>> {
+    let (w, h) = ((size.width * scale).ceil() as usize, (size.height * scale).ceil() as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let view = spec.make(cx);
+    // SAFETY: static appearance names.
+    let name = unsafe { if scheme == ColorScheme::Dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua } };
+    let appearance = objc2_app_kit::NSAppearance::appearanceNamed(name)?;
+    objc2_app_kit::NSAppearanceCustomization::setAppearance(&*view, Some(&appearance));
+    view.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(size.width, size.height)));
+    spec.update(&view, cx);
+    view.layoutSubtreeIfNeeded();
+    let ctx = crate::gfx::bitmap_context(w, h);
+    CGContext::scale_ctm(Some(&ctx), scale, scale);
+    let gc = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
+    let bounds = view.bounds();
+    appearance.performAsCurrentDrawingAppearance(&block2::RcBlock::new(|| {
+        view.displayRectIgnoringOpacity_inContext(bounds, &gc);
+    }));
+    spec.unmount(&view);
+    Some(crate::gfx::context_image(&ctx))
+}
