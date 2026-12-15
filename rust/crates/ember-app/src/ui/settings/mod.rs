@@ -120,7 +120,7 @@ pub trait SettingsBackend {
     /// `Application Support/Ember` (holds `ember.sqlite`).
     fn data_path(&self) -> String;
     fn open_data_folder(&self);
-    /// Re-opens the full-window «Что нового в 2.0» showcase (`UpdaterModel::show_whats_new`).
+    /// Re-opens the bundled release notes (`UpdaterModel::show_whats_new`).
     fn show_whats_new(&self);
     /// Puts `text` on the general pasteboard (MCP connection snippets). Previews/tests override it.
     fn copy_text(&self, text: &str) {

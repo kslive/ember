@@ -6,6 +6,7 @@ pub mod overlay;
 pub mod root;
 pub mod home;
 pub mod recording;
+mod transcript;
 pub mod shell;
 pub mod sidebar;
 pub mod meeting;

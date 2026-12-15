@@ -78,6 +78,10 @@ name = "meeting_open_bench"
 harness = false
 
 [[test]]
+name = "recording_transcript"
+harness = false
+
+[[test]]
 name = "meeting_generating"
 harness = false
 

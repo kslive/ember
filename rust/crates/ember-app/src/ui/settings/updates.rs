@@ -1,4 +1,4 @@
-//! Updates tab: status + version, the update action, auto-update, «Что нового в 2.0».
+//! Updates tab: status + version, the update action, auto-update, «Что нового».
 
 use ember_design::prelude::*;
 use ember_ui::prelude::*;
@@ -31,7 +31,7 @@ pub(crate) fn updates_tab(cx: &Ctx) -> Vec<View> {
         .alignment(VAlign::Center)
         .padding_edges(Edges::VERTICAL, 13.0),
         row(&cx.t("settings.autoUpdate"), None, ember_toggle(auto)),
-        row(&cx.t_args("whatsnew.title", &[("v", "2.0")]), None, whats_new.into_view()),
+        row(&cx.t_args("whatsnew.title", &[("v", crate::model::UpdaterModel::NOTES_VERSION)]), None, whats_new.into_view()),
     ])]
 }
 

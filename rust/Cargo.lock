@@ -418,7 +418,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ember-app"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "ember-asr",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "ember-asr"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "ember-core",
@@ -462,7 +462,7 @@ dependencies = [
 
 [[package]]
 name = "ember-audio"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "ember-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-platform",
  "icu_normalizer",
@@ -497,7 +497,7 @@ dependencies = [
 
 [[package]]
 name = "ember-design"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-core",
  "ember-platform",
@@ -506,7 +506,7 @@ dependencies = [
 
 [[package]]
 name = "ember-llm"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-mlx",
  "ember-platform",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "ember-mcp"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-core",
  "ember-platform",
@@ -537,14 +537,14 @@ dependencies = [
 
 [[package]]
 name = "ember-mlx"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "bindgen",
 ]
 
 [[package]]
 name = "ember-platform"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "cc",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "ember-store"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "aes-gcm",
  "ember-core",
@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "ember-summary"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-core",
  "ember-llm",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "ember-ui"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -615,7 +615,7 @@ dependencies = [
 
 [[package]]
 name = "ember-updater"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-core",
  "ember-platform",
@@ -633,7 +633,7 @@ dependencies = [
 
 [[package]]
 name = "ember-visual-diff"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "ember-app",
  "ember-core",

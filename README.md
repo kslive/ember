@@ -14,7 +14,7 @@ by default nothing ever leaves the device.
 
 ![macOS](https://img.shields.io/badge/macOS-14.4%2B-000?style=flat-square&logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-000?style=flat-square)
-![version](https://img.shields.io/badge/version-2.0.0-f97316?style=flat-square)
+![version](https://img.shields.io/badge/version-2.1.0-f97316?style=flat-square)
 ![local](https://img.shields.io/badge/100%25-on--device-22c55e?style=flat-square)
 
 <img src="assets/hero.en.png" width="900" alt="Ember"/>
@@ -29,6 +29,11 @@ Ember records a meeting (microphone + system audio), transcribes it on-device, a
 narrative summary you can read instead of attending — topic sections with the details, names
 and decisions woven in, plus next steps. It works offline, with no account. Cloud summaries
 (DeepSeek or GLM) are optional and stay off until you add an API key.
+
+## New in 2.1
+
+Live and saved transcripts share the same layout. Color marks **Me** and **Speaker**,
+timestamps sit on the right, and short fragments come together into readable paragraphs.
 
 ## 🔥 New in 2.0
 
@@ -118,7 +123,7 @@ Requires **macOS 14.4+** on **Apple Silicon**. The app is a universal binary, bu
 only on Apple Silicon: on Intel Macs GigaAM (Russian) is the speech model. Intel Macs are not
 tested.
 
-1. Download `Ember_2.0.0_aarch64.dmg` from the [Releases](../../releases/latest) page.
+1. Download `Ember_2.1.0_aarch64.dmg` from the [Releases](../../releases/latest) page.
 2. Drag **Ember.app** into **Applications**.
 3. The app is ad-hoc signed (not notarized), so the first launch is blocked. Either
    right-click **Ember.app → Open → Open**, or run:
@@ -129,7 +134,7 @@ tested.
 
 ### Updating from 1.x
 
-Ember 1.3 and newer update themselves to 2.0 through the built-in updater. Meetings, templates
+Ember 1.3 and newer update themselves to 2.1 through the built-in updater. Meetings, templates
 and settings are kept.
 - If you used Whisper, Ember switches to TinyASR, downloads it (37 MB) and deletes the Whisper
   model files. On Intel Macs, where TinyASR isn't available, it switches to GigaAM (Russian).
@@ -143,7 +148,7 @@ Requires the Xcode Command Line Tools, [Rust](https://rustup.rs) (latest stable)
 
 ```bash
 brew install cmake ninja
-git clone -b release/2.0.0 https://github.com/kslive/ember.git
+git clone -b release/2.1.0 https://github.com/kslive/ember.git
 cd ember/rust
 scripts/build-app.sh --flavor prod          # → dist/prod/Ember.app
 ```

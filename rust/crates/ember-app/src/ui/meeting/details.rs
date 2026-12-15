@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ember_core::{
-    AppLanguage, LocalizedStrings, Meeting, MeetingSummary, ProcessingProgress, ProcessingStage, SpeakerLabel, SummaryExport,
+    AppLanguage, LocalizedStrings, Meeting, MeetingSummary, ProcessingProgress, ProcessingStage, SummaryExport,
     SummaryTemplate, SummaryTemplates, TranscriptSegment,
 };
 use ember_core::localization::interpolate;
@@ -15,6 +15,7 @@ use ember_platform::{format, pasteboard, sage, workspace};
 use ember_ui::prelude::*;
 use ember_ui::view::CoordinateSpace;
 
+use crate::ui::transcript;
 use super::editor_model::SummaryEditorModel;
 use super::skeleton::summary_skeleton;
 use super::web_editor::{summary_web_editor, theme_json, EditorParent};
@@ -60,6 +61,7 @@ struct ViewState {
 #[derive(Clone)]
 struct Ctx {
     p: Rc<MeetingDetailsProps>,
+    paragraphs: Rc<[transcript::Paragraph]>,
     s: ViewState,
 }
 
@@ -160,7 +162,7 @@ impl Ctx {
     }
 
     fn copy_to_pasteboard(&self) {
-        let text = self.p.segments.iter().map(|s| format!("[{}] {}", s.timecode(), s.text)).collect::<Vec<_>>().join("\n");
+        let text = transcript::copy_text(&self.p.segments, &self.paragraphs);
         pasteboard::set_string(&text);
     }
 
@@ -218,6 +220,7 @@ fn is_external_link(href: &str) -> bool {
 }
 
 pub fn meeting_details_view(props: MeetingDetailsProps) -> View {
+    let paragraphs: Rc<[_]> = transcript::paragraphs(&props.segments).into();
     let props = Rc::new(props);
     stateful(move |scope| {
         let s = ViewState {
@@ -229,7 +232,7 @@ pub fn meeting_details_view(props: MeetingDetailsProps) -> View {
             editor_ready: scope.state(|| false),
             template_open: scope.state(|| false),
         };
-        body(Ctx { p: props.clone(), s })
+        body(Ctx { p: props.clone(), paragraphs: paragraphs.clone(), s })
     })
 }
 
@@ -335,62 +338,13 @@ fn divider(c: &Ctx, total_width: f64) -> View {
     )
 }
 
-fn pane_label(text: String) -> View {
-    Text::new(text)
-        .font(EmberType::mono(10.5))
-        .tracking(1.26)
-        .text_case(Some(TextCase::Uppercase))
-        .foreground(EmberColor::TEXT3)
-        .padding_edges(Edges::BOTTOM, 18.0)
-}
-
 fn transcript_pane(c: &Ctx) -> View {
-    let rows: View = if c.p.segments.is_empty() {
+    let rows = if c.paragraphs.is_empty() {
         Text::new(c.t("meeting.processing")).font(EmberType::regular(13.5)).foreground(EmberColor::TEXT3).into_view()
     } else {
-        let (me, them) = (c.t("speaker.me.short"), c.t("speaker.them.short"));
-        // Lazy rows: only the segments near the visible part of the transcript are built.
-        ForEach::lazy(
-            c.p.segments.clone(),
-            |seg: &TranscriptSegment| seg.id.clone(),
-            move |seg: &TranscriptSegment| {
-                let tag: View = match SpeakerLabel::tag(seg.source, &me, &them) {
-                    Some(lbl) => Text::new(lbl).font(EmberType::mono(11.0)).foreground(EmberColor::accent_text()).fixed_size().into_view(),
-                    None => Color::CLEAR.into_view(),
-                };
-                HStack::new(views![
-                    Text::new(seg.timecode())
-                        .font(EmberType::mono(12.0))
-                        .foreground(EmberColor::TEXT3)
-                        .padding_edges(Edges::TOP, 2.0),
-                    Group::new(views![tag])
-                        .frame(FrameSpec::new().width(27.0).alignment(Alignment::LEADING))
-                        .padding_edges(Edges::TOP, 2.0),
-                    Text::new(seg.text.clone()).font(EmberType::regular(14.5)).line_spacing(8.0).foreground(EmberColor::TEXT),
-                    Spacer::min_length(0.0),
-                ])
-                .alignment(VAlign::Top)
-                .spacing(6.0)
-                .padding_edges(Edges::BOTTOM, 18.0)
-            },
-        )
-        .into_view()
+        transcript::rows(c.p.segments.clone(), c.paragraphs.clone(), c.p.language)
     };
-    VStack::new(views![
-        pane_label(c.t("meeting.transcript")).padding_edges(Edges::HORIZONTAL, 30.0).padding_edges(Edges::TOP, 24.0),
-        ScrollView::vertical(
-            LazyVStack::new(views![rows])
-                .alignment(HAlign::Leading)
-                .spacing(0.0)
-                .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::LEADING))
-                .padding_edges(Edges::HORIZONTAL, 30.0)
-                .padding_edges(Edges::BOTTOM, 24.0),
-        )
-        .shows_indicators(false),
-    ])
-    .alignment(HAlign::Leading)
-    .spacing(0.0)
-    .into_view()
+    transcript::pane(c.t("meeting.transcript"), views![rows], None)
 }
 
 /// `Spinner` — 3/4 ring, linear 0.8 s rotation forever.

@@ -11,7 +11,7 @@ use ember_ui::prelude::*;
 use ember_updater::UpdaterPhase;
 
 use super::home::home_idle_view;
-use super::recording::{RecordingProps, recording_view};
+use super::recording::{RecordingProps, live_recording_view};
 use super::settings::SettingsDeps;
 use super::sidebar::{SidebarProps, sidebar};
 use crate::model::{AppModel, AppRoute, UpdaterModel};
@@ -273,13 +273,13 @@ fn route_content(ctx: &ShellCtx, route: AppRoute) -> View {
                     elapsed: model.elapsed(),
                     paused: model.engine_status() == RecordingStatus::Paused,
                     levels: model.levels().to_vec(),
-                    segments: model.live_segments.get(),
+                    segments: model.live_segments.clone(),
                     preview_reveal_all: false,
                 };
                 let mp = model.clone();
                 let ms = model.clone();
                 let locale = ctx.locale.clone();
-                recording_view(
+                live_recording_view(
                     &ctx.locale,
                     &props,
                     Rc::new(move || {

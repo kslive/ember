@@ -94,9 +94,15 @@ impl UpdaterModel {
     pub fn showcase_shown(&self) -> bool {
         self.whats_new.with(|w| w.as_ref().is_some_and(|w| w.showcase))
     }
-    /// Settings › Updates "What's new in 2.0": re-opens the showcase (also without an updater).
+    /// Settings can reopen the same notes even while offline. The first
+    /// upgrade from 1.x still uses the full 2.0 showcase on launch.
+    pub(crate) const NOTES_VERSION: &str = "2.1.0";
     pub fn show_whats_new(&self) {
-        let wn = WhatsNew { version: self.current_version(), body: String::new(), showcase: true };
+        let wn = WhatsNew {
+            version: Self::NOTES_VERSION.into(),
+            body: include_str!("../../../../resources/whats-new/2.1.0.md").into(),
+            showcase: false,
+        };
         self.whats_new.set(Some(wn));
     }
     /// `autoUpdate`.

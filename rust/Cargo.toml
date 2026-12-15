@@ -5,14 +5,14 @@ members = ["crates/*"]
 [workspace.package]
 # Marketing version of the Rust build (CFBundleShortVersionString). Must stay > 1.7.1 (OTA contract,
 # docs/rust-port/PLAN.md §4); the first 2.x launch after 1.x shows the 2.0 showcase.
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
 
 [workspace.metadata.ember]
 # CFBundleVersion — must stay > 18 (Ember 1.7.1) and increase monotonically.
-build = 19
+build = 20
 
 [workspace.dependencies]
 ember-platform = { path = "crates/ember-platform" }

@@ -14,7 +14,7 @@ Ember записывает микрофон и собеседника, ведё�
 
 ![macOS](https://img.shields.io/badge/macOS-14.4%2B-000?style=flat-square&logo=apple)
 ![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-000?style=flat-square)
-![version](https://img.shields.io/badge/version-2.0.0-f97316?style=flat-square)
+![version](https://img.shields.io/badge/version-2.1.0-f97316?style=flat-square)
 ![local](https://img.shields.io/badge/100%25-локально-22c55e?style=flat-square)
 
 <img src="assets/hero.ru.png" width="900" alt="Ember"/>
@@ -30,6 +30,11 @@ Ember записывает встречу (микрофон + системный
 темам с деталями, именами и решениями прямо в тексте, плюс дальнейшие шаги. Работает офлайн
 и без аккаунта. Облачные саммари (DeepSeek или GLM) — опция, выключена, пока вы не добавите
 ключ API.
+
+## Новое в 2.1
+
+Во время записи и после встречи транскрипт выглядит одинаково. У меток **«Я»** и
+**«Собеседник»** свои цвета, время стоит справа, а короткие фрагменты складываются в цельные фразы.
 
 ## 🔥 Новое в 2.0
 
@@ -125,7 +130,7 @@ Ember записывает встречу (микрофон + системный
 работает только на Apple Silicon: на Mac с Intel модель распознавания — GigaAM (русский). На Mac
 с Intel Ember не тестировался.
 
-1. Скачайте `Ember_2.0.0_aarch64.dmg` со страницы [Releases](../../releases/latest).
+1. Скачайте `Ember_2.1.0_aarch64.dmg` со страницы [Releases](../../releases/latest).
 2. Перетащите **Ember.app** в **Программы**.
 3. Приложение подписано ad-hoc (без нотаризации), поэтому первый запуск блокируется.
    Либо правый клик по **Ember.app → Открыть → Открыть**, либо в Терминале:
@@ -136,7 +141,7 @@ Ember записывает встречу (микрофон + системный
 
 ### Обновление с 1.x
 
-Ember 1.3 и новее обновляется до 2.0 сам, встроенным механизмом обновлений. Встречи, шаблоны и
+Ember 1.3 и новее обновляется до 2.1 автоматически. Встречи, шаблоны и
 настройки сохраняются.
 - Если вы пользовались Whisper, Ember переключится на TinyASR, скачает её (37 МБ) и удалит
   файлы моделей Whisper. На Mac с Intel, где TinyASR недоступна, — на GigaAM (русский).
@@ -150,7 +155,7 @@ Ember 1.3 и новее обновляется до 2.0 сам, встроенн
 
 ```bash
 brew install cmake ninja
-git clone -b release/2.0.0 https://github.com/kslive/ember.git
+git clone -b release/2.1.0 https://github.com/kslive/ember.git
 cd ember/rust
 scripts/build-app.sh --flavor prod          # → dist/prod/Ember.app
 ```

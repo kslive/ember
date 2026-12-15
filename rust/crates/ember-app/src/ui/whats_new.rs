@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use ember_core::LocalizedStrings;
+use ember_core::{AppLanguage, LocalizedStrings, TranscriptSource};
 use ember_design::prelude::*;
 use ember_ui::prelude::*;
 
@@ -20,8 +20,18 @@ pub fn whats_new_overlay(version: &str, markdown: &str, on_close: impl Fn() + 's
 
 /// The card alone (visual diff).
 pub fn whats_new_card(version: &str, markdown: &str, on_close: Rc<dyn Fn()>) -> View {
+    let show_transcript = version == "2.1.0";
     let notes = || {
-        notes_markdown(markdown)
+        let copy = notes_markdown(markdown);
+        let content = if show_transcript {
+            VStack::new(views![copy, transcript_example(AppLanguage::current())])
+                .alignment(HAlign::Leading)
+                .spacing(17.)
+                .into_view()
+        } else {
+            copy
+        };
+        content
             .frame(FrameSpec::new().max_width(f64::INFINITY).alignment(Alignment::LEADING))
             .padding_edges(Edges::HORIZONTAL, 24.0)
             .padding_edges(Edges::BOTTOM, 20.0)
@@ -42,7 +52,8 @@ pub fn whats_new_card(version: &str, markdown: &str, on_close: Rc<dyn Fn()>) -> 
         .spacing(14.0)
         .padding(24.0),
         ViewThatFits::new(Axes::VERTICAL, views![notes(), ScrollView::vertical(notes()).shows_indicators(false)])
-            .frame(FrameSpec::new().max_height(380.0)),
+            .frame(FrameSpec::new().max_height(380.0))
+            .fixed_size_axes(false, show_transcript),
         Rectangle::new().fill(EmberColor::BORDER).height(1.0),
         HStack::new(views![
             Spacer::new(),
@@ -59,6 +70,25 @@ pub fn whats_new_card(version: &str, markdown: &str, on_close: Rc<dyn Fn()>) -> 
     .background(EmberColor::SURFACE2)
     .clip_shape(RoundedRectangle::new(14.0))
     .shadow(Color::BLACK.opacity(0.35), 70.0, 0.0, 30.0)
+}
+
+/// Use the actual transcript layout with a fixed, fictional exchange.
+fn transcript_example(language: AppLanguage) -> View {
+    let (question, answer) = match language {
+        AppLanguage::Ru => ("Когда покажем новую версию?", "В пятницу. Я пришлю ссылку на встречу."),
+        AppLanguage::En => ("When can we show the new version?", "Friday. I'll send the meeting link."),
+    };
+    VStack::new(views![
+        super::transcript::turn(language, TranscriptSource::Mic, "00:12".into(), Text::new(question), None),
+        super::transcript::turn(language, TranscriptSource::System, "00:15".into(), Text::new(answer), None),
+    ])
+    .alignment(HAlign::Leading)
+    .spacing(0.)
+    .padding_edges(Edges::HORIZONTAL, 18.)
+    .padding_edges(Edges::TOP, 17.)
+    .background(EmberColor::BG)
+    .clip_shape(RoundedRectangle::new(12.))
+    .overlay(RoundedRectangle::new(12.).stroke_border(EmberColor::BORDER, 1.))
 }
 
 /// Tiny release-note renderer: `##`/`###` headings, `- `/`* ` bullets, inline markdown,
